@@ -974,11 +974,12 @@ const moduleDescriptors = {
             { label: 'startswith', detail: 'string.startswith(s: string, prefix: string) -> bool',     documentation: 'True if `s` starts with `prefix`.' },
             { label: 'endswith',   detail: 'string.endswith(s: string, suffix: string) -> bool',       documentation: 'True if `s` ends with `suffix`.' },
             { label: 'contains',   detail: 'string.contains(s: string, sub: string) -> bool',          documentation: 'True if `sub` appears anywhere in `s`.' },
-            { label: 'split',      detail: 'string.split(s: string, delimiter: string) -> vec',        documentation: 'Split `s` by `delimiter` into a vector of substrings (stored as additional values).' },
+            { label: 'split',      detail: 'string.split(s: string, delimiter: string) -> arr',        documentation: 'Split `s` by `delimiter` into an array of substrings.' },
             { label: 'join',       detail: 'string.join(sep: string, v: vec) -> string',               documentation: 'Join elements of `v` into a string using `sep` as separator.' },
             { label: 'reverse',    detail: 'string.reverse(s: string) -> string',                      documentation: 'Reverse the characters in string `s`.' },
             { label: 'repeat',     detail: 'string.repeat(s: string, n: int) -> string',               documentation: 'Repeat string `s` exactly `n` times.' },
             { label: 'at',         detail: 'string.at(s: string, index: int) -> string',               documentation: 'Character at position `index` (0-based) as a single-char string.' },
+            { label: 'format',     detail: 'string.format(fmt: string, ...) -> string',                documentation: 'Replace each `{}` in fmt with the next value.' },
             { label: 'concat',     detail: 'string.concat(a: string, b: string) -> string',            documentation: 'Concatenate two strings. Equivalent to `a + b`.' },
             { label: 'isempty',    detail: 'string.isempty(s: string) -> bool',                        documentation: 'True if string has length 0.' },
             { label: 'count',      detail: 'string.count(s: string, sub: string) -> int',              documentation: 'Number of non-overlapping occurrences of `sub` in `s`.' },
@@ -998,7 +999,7 @@ const moduleDescriptors = {
             { label: 'size',    detail: 'mapping.size(m: mapping) -> int',                                   documentation: 'Number of key-value pairs in mapping.' },
             { label: 'isempty', detail: 'mapping.isempty(m: mapping) -> bool',                               documentation: 'True if mapping has no entries.' },
             { label: 'clear',   detail: 'mapping.clear(m: mapping) -> void',                                 documentation: 'Remove all entries from mapping.' },
-            { label: 'keys',    detail: 'mapping.keys(m: mapping) -> vec',                                   documentation: 'Return all keys as a vector of strings.' },
+            { label: 'keys',    detail: 'mapping.keys(m: mapping) -> arr',                                   documentation: 'Return all keys as a sorted array of strings.' },
             { label: 'values',  detail: 'mapping.values(m: mapping) -> vec',                                 documentation: 'Return all values as a vector.' },
             { label: 'update',  detail: 'mapping.update(target: mapping, source: mapping) -> void',          documentation: 'Merge all entries from `source` into `target`, overwriting duplicates.' },
             { label: 'copy',    detail: 'mapping.copy(m: mapping) -> mapping',                               documentation: 'Shallow copy of the mapping.' },
@@ -1016,7 +1017,29 @@ const moduleDescriptors = {
             { label: 'size',    detail: 'array.size(a: array) -> int',                 documentation: 'Number of elements in the array.' },
             { label: 'isempty', detail: 'array.isempty(a: array) -> bool',             documentation: 'True if array has no elements.' },
             { label: 'clear',   detail: 'array.clear(a: array) -> void',               documentation: 'Remove all elements from the array.' },
-            { label: 'resize',  detail: 'array.resize(a: array, size: int) -> void',   documentation: 'Resize array to given size. New elements are zero-initialized.' }
+            { label: 'resize',  detail: 'array.resize(a: array, size: int) -> void',   documentation: 'Resize array to given size. New elements are zero-initialized.' },
+            { label: 'sort',    detail: 'array.sort(a: array [, key]) -> array',       documentation: 'Sorted copy (stable). `key(item)` returns a number or a string.' },
+            { label: 'filter',  detail: 'array.filter(a: array, fn) -> array',         documentation: 'Items for which fn(item) is truthy.' },
+            { label: 'map',     detail: 'array.map(a: array, fn) -> array',            documentation: 'fn(item) for each item.' },
+            { label: 'reduce',  detail: 'array.reduce(a: array, fn [, initial])',      documentation: 'Combine items with fn(total, item).' }
+        ]
+    },
+
+    os: {
+        functions: [
+            { label: 'args', detail: 'os.args() -> array',                    documentation: 'Command line arguments after the script.' },
+            { label: 'env',  detail: 'os.env(name: string [, fallback])',     documentation: 'Environment variable, or fallback / null when unset.' },
+            { label: 'exit', detail: 'os.exit([code: int])',                  documentation: 'End the program with an exit code.' }
+        ]
+    },
+
+    regex: {
+        functions: [
+            { label: 'test',     detail: 'regex.test(s: string, pattern: string) -> bool',     documentation: 'True if the pattern matches anywhere in s.' },
+            { label: 'find',     detail: 'regex.find(s: string, pattern: string) -> array',    documentation: 'First match as [match, group1, ...], or null.' },
+            { label: 'find_all', detail: 'regex.find_all(s: string, pattern: string) -> array', documentation: 'Every match, each shaped like regex.find.' },
+            { label: 'replace',  detail: 'regex.replace(s: string, pattern: string, replacement: string) -> string', documentation: 'Replace every match; $1 refers to group 1.' },
+            { label: 'split',    detail: 'regex.split(s: string, pattern: string) -> array',   documentation: 'Split s at every match.' }
         ]
     },
 
@@ -1051,7 +1074,16 @@ const moduleDescriptors = {
             { label: 'from_timestamp', detail: 'datetime.from_timestamp(ts: float64) -> datetime',              documentation: 'Convert Unix timestamp to local datetime.' },
             { label: 'format',         detail: 'datetime.format(dt: datetime, fmt: string) -> string',          documentation: 'Format datetime using strftime-style format string (e.g., "%Y-%m-%d %H:%M:%S").' },
             { label: 'diff_seconds',   detail: 'datetime.diff_seconds(a: datetime, b: datetime) -> float64',    documentation: 'Signed difference in seconds: a - b.' },
-            { label: 'diff_days',      detail: 'datetime.diff_days(a: datetime, b: datetime) -> float64',       documentation: 'Signed difference in days: a - b (may be fractional).' }
+            { label: 'diff_days',      detail: 'datetime.diff_days(a: datetime, b: datetime) -> float64',       documentation: 'Signed difference in days: a - b (may be fractional).' },
+            { label: 'monotonic',      detail: 'datetime.monotonic() -> float64',                               documentation: 'Seconds from a clock that never goes back.' },
+            { label: 'sleep',          detail: 'datetime.sleep(seconds: float64)',                              documentation: 'Pause the calling thread.' }
+        ]
+    },
+
+    thread: {
+        functions: [
+            { label: 'spawn', detail: 'thread.spawn(fn, args...)',   documentation: 'Run fn(args...) on another thread.' },
+            { label: 'join',  detail: 'thread.join([limit: int])',   documentation: 'Wait until at most limit spawned threads are running (default 0).' }
         ]
     },
 
@@ -1067,7 +1099,24 @@ const moduleDescriptors = {
             { label: 'accept',    detail: 'net.accept(handle: int) -> int',                          documentation: 'Block until a client connects to the listening socket.' },
             { label: 'peer',      detail: 'net.peer(handle: int) -> record',                         documentation: 'Return the remote peer address as {host, port}.' },
             { label: 'http_get',  detail: 'net.http_get(url: str) -> record',                        documentation: 'Perform an HTTP/1.1 GET. Returns {status, headers, body}.' },
-            { label: 'http_post', detail: 'net.http_post(url: str [, body: str]) -> record',         documentation: 'Perform an HTTP/1.1 POST. Returns {status, headers, body}.' }
+            { label: 'http_post', detail: 'net.http_post(url: str [, body: str]) -> record',         documentation: 'Perform an HTTP/1.1 POST. Returns {status, headers, body}.' },
+            { label: 'http_request', detail: 'net.http_request(method: str, url: str [, body: str [, headers: map [, timeout: float64]]]) -> record', documentation: 'Generic HTTP/1.1 request.' },
+            { label: 'set_timeout',  detail: 'net.set_timeout(handle: int, seconds: int) -> bool',     documentation: 'Limit how long reads and writes may block. 0 removes the limit.' },
+            { label: 'poll',         detail: 'net.poll(handles: arr [, timeout: float]) -> arr',       documentation: 'Wait until sockets are readable. Returns the ready handles.' },
+            { label: 'udp_socket',   detail: 'net.udp_socket([port: int]) -> int',                     documentation: 'Create a UDP socket, optionally bound to a port.' },
+            { label: 'send_to',      detail: 'net.send_to(handle: int, host: str, port: int, data: str) -> int', documentation: 'Send one datagram.' },
+            { label: 'recv_from',    detail: 'net.recv_from(handle: int, size: int) -> record',        documentation: 'Receive one datagram as {data, host, port}.' },
+            { label: 'http_read',    detail: 'net.http_read(handle: int [, timeout: float64]) -> record', documentation: 'Read a request as {method, path, query, version, headers, body, error}.' },
+            { label: 'http_respond', detail: 'net.http_respond(handle: int, status: int, body: str [, headers: map]) -> bool', documentation: 'Send an HTTP response to an accepted client.' },
+            { label: 'url_encode',   detail: 'net.url_encode(text: str) -> str',                       documentation: 'Percent-encode a string for use in a URL.' },
+            { label: 'url_decode',   detail: 'net.url_decode(text: str [, plus_as_space: bool]) -> str', documentation: 'Percent-decode a string. plus_as_space defaults to true.' }
+        ]
+    },
+    json: {
+        functions: [
+            { label: 'parse',     detail: 'json.parse(text: str)',            documentation: 'Parse JSON: object -> map, array -> arr, null -> null.' },
+            { label: 'stringify', detail: 'json.stringify(value) -> str',     documentation: 'Serialize a value to JSON with sorted keys.' },
+            { label: 'type_of',   detail: 'json.type_of(value) -> str',       documentation: 'One of object, array, string, int, float, bool, null, function.' }
         ]
     }
 };

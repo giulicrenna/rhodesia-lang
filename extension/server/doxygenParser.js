@@ -332,8 +332,8 @@ function parseFile(filePath) {
 
 /**
  * Walk the libs/ directory and return all available include paths.
- * Library short names (e.g. "math") are included when the library has an
- * `index.rho` entry-point. All sub-paths are returned too:
+ * Every library folder is listed by its short name (e.g. "math"). All
+ * sub-paths are returned too:
  *   "math", "math/core/core", "math/linear_algebra/matrices", ...
  */
 function getAvailableLibPaths() {
@@ -348,10 +348,8 @@ function getAvailableLibPaths() {
         if (!entry.isDirectory()) continue;
         if (entry.name.startsWith('.')) continue;
         const libPath = path.join(LIBS_BASE, entry.name);
-        // If the library exposes an index.rho, register the short name.
-        if (fs.existsSync(path.join(libPath, 'index.rho'))) {
-            paths.push(entry.name);
-        }
+        // `include <name>` works for any library folder
+        paths.push(entry.name);
     }
 
     // Second pass: full recursive walk for granular includes.
