@@ -1,0 +1,15 @@
+// string.split, mapping.keys y mapping.values devuelven arr
+
+for part in string.split("a,b,c", ",") {
+    println("- ", part)
+}
+
+map: stock = mapping.create()
+mapping.put(stock, "pears", 3)
+mapping.put(stock, "apples", 5)
+
+// Ordenados por clave
+for key in mapping.keys(stock) {
+    println(key, " = ", stock[key])
+}
+println(mapping.values(stock))

@@ -1,0 +1,28 @@
+// Decoradores: `@nombre(args)` sobre un fun llama nombre(target, args).
+//
+// target es record{name, fn, params, invoke}; params describe cada parámetro
+// y invoke(arr) llama a la función con esos argumentos.
+
+map: registry = mapping.create()
+
+fun command(record: target, str: help = "") -> void {
+    mapping.put(registry, target.name, target)
+    println(target.name, ": ", help)
+    for p in target.params {
+        println("   ", p.name, " (", p.type, ") obligatorio=", p.required)
+    }
+}
+
+@command(help: "Saluda")
+fun greet(str: name, int: times = 1) -> str {
+    return string.concat("hola ", name, " x", string.from(times))
+}
+
+record: cmd = registry["greet"]
+arr: args = array.create(0)
+array.push(args, "Ana")
+array.push(args, 2)
+println(cmd.invoke(args))
+
+// La función sigue disponible con su nombre
+println(greet("Luis"))

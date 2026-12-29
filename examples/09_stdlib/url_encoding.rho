@@ -1,0 +1,9 @@
+// net.url_encode y net.url_decode
+
+str: encoded = net.url_encode("café & leche")
+println(encoded)
+println(net.url_decode(encoded))
+
+// En un query string "+" es un espacio; en un path es literal
+println(net.url_decode("a+b"))
+println(net.url_decode("a+b", false))

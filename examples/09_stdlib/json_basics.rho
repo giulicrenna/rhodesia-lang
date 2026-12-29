@@ -1,0 +1,14 @@
+// json.parse, json.stringify y json.type_of
+
+map: data = json.parse("{\"name\": \"Ana\", \"age\": 30, \"tags\": [\"a\", \"b\"], \"boss\": null}")
+println("name: ", data["name"])
+println("age:  ", data["age"], " (", json.type_of(data["age"]), ")")
+println("boss: ", json.type_of(data["boss"]))
+
+println(json.stringify({id: 1, roles: {"admin", "user"}, scores: [1.5, 2.0]}))
+
+try {
+    json.parse("{oops}")
+} catch e {
+    println("JSON inválido: ", e)
+}

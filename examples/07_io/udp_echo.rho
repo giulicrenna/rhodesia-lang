@@ -1,0 +1,22 @@
+// Envío y recepción de datagramas UDP en la misma máquina
+//
+// Uso:
+//   rhodesia examples/07_io/udp_echo.rho
+
+int: receptor = net.udp_socket(9001)
+int: emisor = net.udp_socket()
+net.set_timeout(receptor, 2)
+net.set_timeout(emisor, 2)
+
+net.send_to(emisor, "127.0.0.1", 9001, "hola")
+
+record: pedido = net.recv_from(receptor, 1024)
+println("Recibido:", pedido.data)
+
+net.send_to(receptor, pedido.host, pedido.port, string.concat("eco: ", pedido.data))
+
+record: respuesta = net.recv_from(emisor, 1024)
+println("Respuesta:", respuesta.data)
+
+net.close(emisor)
+net.close(receptor)

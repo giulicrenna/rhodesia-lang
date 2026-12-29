@@ -1,0 +1,506 @@
+/*
+  examples/12_neural_network/modular_nn.rho
+  Dense network built layer by layer, plus a scaling benchmark with charts.
+
+      map: net = network(3)
+      add_dense(net, 16, "relu")
+      add_dense(net, 8, "tanh")
+      add_dense(net, 1, "linear")
+      vec: losses = train(net, X, Y, 500, 0.05)
+      mat: Yhat = predict(net, X)
+
+  Activations: "linear", "relu", "leaky_relu", "tanh", "sigmoid".
+  Loss is MSE. train() is full-batch gradient descent and train_adam() is
+  mini-batch Adam.
+
+  Run from this directory:
+      rhodesia modular_nn.rho
+
+  Each layer computes A = act(X*W + b) with X as (samples x inputs), so both
+  passes are native matrix operations and no element is looped over.
+*/
+
+include flash
+include plot
+
+float64: LEAKY_SLOPE = 0.01
+float64: ADAM_BETA1 = 0.9
+float64: ADAM_BETA2 = 0.999
+float64: ADAM_EPSILON = 0.00000001
+int: RNG_MODULUS = 2147483647
+int: RNG_MULTIPLIER = 48271
+
+int: rng_state = 42
+
+// Uniform in [-1, 1), reproducible across runs.
+fun next_uniform() -> float64 {
+    rng_state = (rng_state * RNG_MULTIPLIER) % RNG_MODULUS
+    return 2.0 * rng_state / RNG_MODULUS - 1.0
+}
+
+fun activate(mat: Z, str: act) -> mat {
+    if act == "linear" {
+        return Z
+    }
+    if act == "relu" {
+        return (Z + math.abs(Z)) * 0.5
+    }
+    if act == "leaky_relu" {
+        return (Z * (1.0 + LEAKY_SLOPE) + math.abs(Z) * (1.0 - LEAKY_SLOPE)) * 0.5
+    }
+    if act == "tanh" {
+        return math.tanh(Z)
+    }
+    // sigmoid(z) = (1 + tanh(z / 2)) / 2
+    return (math.tanh(Z * 0.5) + 1.0) * 0.5
+}
+
+// Returns grad * act'(Z) elementwise. Every derivative is recovered from the
+// layer output A, so Z does not need to be cached.
+fun apply_derivative(mat: grad, mat: A, str: act) -> mat {
+    if act == "linear" {
+        return grad
+    }
+    if act == "tanh" {
+        return math.hadamard(grad, 1.0 - math.hadamard(A, A))
+    }
+    if act == "sigmoid" {
+        return math.hadamard(grad, math.hadamard(A, 1.0 - A))
+    }
+    // 1 where A > 0, 0 elsewhere.
+    mat: mask = math.ceil(math.tanh(A))
+    if act == "relu" {
+        return math.hadamard(grad, mask)
+    }
+    return math.hadamard(grad, mask * (1.0 - LEAKY_SLOPE) + LEAKY_SLOPE)
+}
+
+fun network(int: n_inputs) -> map {
+    map: net = mapping.create()
+    mapping.set(net, "outputs", n_inputs)
+    mapping.set(net, "layers", array.empty())
+    mapping.set(net, "params", 0)
+    return net
+}
+
+// Appends a dense layer; its input size is the previous layer's output size.
+fun add_dense(map: net, int: units, str: act) -> void {
+    if act != "linear" and act != "relu" and act != "leaky_relu" and act != "tanh" and act != "sigmoid" {
+        throw string.concat("unknown activation: ", act)
+    }
+    int: n_inputs = mapping.get(net, "outputs")
+
+    // He init for the ReLU family, Glorot for the rest.
+    float64: limit = math.sqrt(6.0 / (n_inputs + units))
+    if act == "relu" or act == "leaky_relu" {
+        limit = math.sqrt(6.0 / n_inputs)
+    }
+
+    mat: W = zeros(n_inputs, units)
+    for i in range(n_inputs) {
+        for j in range(units) {
+            W[i, j] = next_uniform() * limit
+        }
+    }
+
+    map: layer = mapping.create()
+    mapping.set(layer, "W", W)
+    mapping.set(layer, "b", zeros(1, units))
+    // Adam moment estimates.
+    mapping.set(layer, "mW", zeros(n_inputs, units))
+    mapping.set(layer, "vW", zeros(n_inputs, units))
+    mapping.set(layer, "mb", zeros(1, units))
+    mapping.set(layer, "vb", zeros(1, units))
+    mapping.set(layer, "act", act)
+
+    arr: layers = mapping.get(net, "layers")
+    array.push(layers, layer)
+    mapping.set(net, "outputs", units)
+    int: params = mapping.get(net, "params")
+    mapping.set(net, "params", params + n_inputs * units + units)
+}
+
+// Returns [X, A1, ..., An]: the input followed by each layer's output.
+fun forward(map: net, mat: X) -> arr {
+    arr: outputs = array.empty()
+    array.push(outputs, X)
+    mat: A = X
+    mat: column = ones(math.rows(X), 1)
+    arr: layers = mapping.get(net, "layers")
+    for k in range(array.size(layers)) {
+        map: layer = layers[k]
+        mat: W = mapping.get(layer, "W")
+        mat: b = mapping.get(layer, "b")
+        str: act = mapping.get(layer, "act")
+        mat: Z = A * W + column * b
+        A = activate(Z, act)
+        array.push(outputs, A)
+    }
+    return outputs
+}
+
+fun predict(map: net, mat: X) -> mat {
+    arr: outputs = forward(net, X)
+    return outputs[array.size(outputs) - 1]
+}
+
+// Updates one parameter of a layer: plain gradient descent when step is 0,
+// otherwise the Adam update number step.
+fun update_param(map: layer, str: name, mat: gradient, float64: lr, int: step) -> void {
+    mat: param = mapping.get(layer, name)
+    if step == 0 {
+        mapping.set(layer, name, param - gradient * lr)
+        return
+    }
+    str: m_name = string.concat("m", name)
+    str: v_name = string.concat("v", name)
+    mat: m = mapping.get(layer, m_name) * ADAM_BETA1 + gradient * (1.0 - ADAM_BETA1)
+    mat: v = mapping.get(layer, v_name) * ADAM_BETA2 +
+             math.hadamard(gradient, gradient) * (1.0 - ADAM_BETA2)
+    mapping.set(layer, m_name, m)
+    mapping.set(layer, v_name, v)
+
+    mat: m_hat = m / (1.0 - math.pow(ADAM_BETA1, step))
+    mat: denominator = math.sqrt(v / (1.0 - math.pow(ADAM_BETA2, step))) + ADAM_EPSILON
+    mapping.set(layer, name, param - (m_hat / denominator) * lr)
+}
+
+fun backward(map: net, arr: outputs, mat: grad, float64: lr, int: step) -> void {
+    arr: layers = mapping.get(net, "layers")
+    mat: row = ones(1, math.rows(grad))
+    int: k = array.size(layers) - 1
+    while k >= 0 {
+        map: layer = layers[k]
+        mat: W = mapping.get(layer, "W")
+        str: act = mapping.get(layer, "act")
+        mat: A_in = outputs[k]
+        mat: A_out = outputs[k + 1]
+
+        mat: delta = apply_derivative(grad, A_out, act)
+        // Uses the weights from the forward pass, so it goes before the update.
+        grad = delta * math.transpose(W)
+
+        update_param(layer, "W", math.transpose(A_in) * delta, lr, step)
+        update_param(layer, "b", row * delta, lr, step)
+        k = k - 1
+    }
+}
+
+// One forward and backward pass. Returns the sum of squared errors.
+fun train_batch(map: net, mat: X, mat: Y, float64: lr, int: step) -> float64 {
+    arr: outputs = forward(net, X)
+    mat: error = outputs[array.size(outputs) - 1] - Y
+    float64: squared = sum(math.transpose(error) * error)
+    backward(net, outputs, error * (2.0 / math.rows(X)), lr, step)
+    return squared
+}
+
+// Full-batch gradient descent. Trains in place, returns the loss of every epoch.
+fun train(map: net, mat: X, mat: Y, int: epochs, float64: lr) -> vec {
+    vec: losses = zeros(epochs)
+    for epoch in range(epochs) {
+        losses[epoch] = train_batch(net, X, Y, lr, 0) / math.rows(X)
+    }
+    return losses
+}
+
+// Mini-batch Adam, reshuffling the rows every epoch. The loss of an epoch is
+// the average over its batches, each one measured before its update.
+fun train_adam(map: net, mat: X, mat: Y, int: epochs, float64: lr, int: batch_size) -> vec {
+    int: n = math.rows(X)
+    int: n_inputs = math.cols(X)
+    mat: Xs = X
+    mat: Ys = Y
+    vec: losses = zeros(epochs)
+    int: step = 0
+
+    for epoch in range(epochs) {
+        // Fisher-Yates; pointless when the batch is the whole dataset.
+        int: i = batch_size < n ? n - 1 : 0
+        while i > 0 {
+            rng_state = (rng_state * RNG_MULTIPLIER) % RNG_MODULUS
+            int: other = rng_state % (i + 1)
+            for j in range(n_inputs) {
+                float64: held_x = Xs[i, j]
+                Xs[i, j] = Xs[other, j]
+                Xs[other, j] = held_x
+            }
+            float64: held_y = Ys[i, 0]
+            Ys[i, 0] = Ys[other, 0]
+            Ys[other, 0] = held_y
+            i = i - 1
+        }
+
+        float64: squared = 0.0
+        int: first = 0
+        while first < n {
+            int: last = math.min(first + batch_size, n)
+            mat: X_batch = Xs<first:last, :>
+            mat: Y_batch = Ys<first:last, :>
+            step = step + 1
+            squared = squared + train_batch(net, X_batch, Y_batch, lr, step)
+            first = last
+        }
+        losses[epoch] = squared / n
+    }
+    return losses
+}
+
+fun min_max_scale(vec: v) -> vec {
+    float64: lo = math.min(v)
+    float64: hi = math.max(v)
+    return (v - lo) / (hi - lo)
+}
+
+// Repeats the rows of M until there are n_rows of them.
+fun tile_rows(mat: M, int: n_rows) -> mat {
+    int: base_rows = math.rows(M)
+    int: n_cols = math.cols(M)
+    mat: out = zeros(n_rows, n_cols)
+    for i in range(n_rows) {
+        for j in range(n_cols) {
+            out[i, j] = M[i % base_rows, j]
+        }
+    }
+    return out
+}
+
+fun build_network(int: n_inputs, int: depth, int: width, str: act) -> map {
+    rng_state = 42
+    map: net = network(n_inputs)
+    for i in range(depth) {
+        add_dense(net, width, act)
+    }
+    add_dense(net, 1, "linear")
+    return net
+}
+
+// Times a fresh network, prints one row of the table and returns ms per epoch.
+fun benchmark(mat: X, mat: Y, int: samples, int: depth, int: width, str: act) -> float64 {
+    mat: Xs = tile_rows(X, samples)
+    mat: Ys = tile_rows(Y, samples)
+    map: net = build_network(math.cols(X), depth, width, act)
+
+    // Wide networks take seconds per epoch.
+    int: epochs = width >= 256 ? 2 : BENCH_EPOCHS
+
+    float64: start = get_tick()
+    vec: losses = train(net, Xs, Ys, epochs, LEARNING_RATE)
+    float64: elapsed = get_tick() - start
+    float64: ms = math.round(elapsed * 1000000.0 / epochs) / 1000.0
+
+    println(samples, "\t", depth, "x", width, "\t", act, "\t",
+            mapping.get(net, "params"), "\t", ms)
+    return ms
+}
+
+// Loss of a network trained on the original rows, in log10 so that the curves
+// stay apart once they get close to zero.
+fun loss_curve(mat: X, mat: Y, int: depth, int: width, str: act) -> vec {
+    map: net = build_network(math.cols(X), depth, width, act)
+    vec: losses = train(net, X, Y, CURVE_EPOCHS, LEARNING_RATE)
+    println("  ", depth, "x", width, " ", act, "  final loss=", losses[CURVE_EPOCHS - 1])
+    return math.log(losses) / math.log(10.0)
+}
+
+fun curves_panel(int: index, arr: labels, arr: curves, str: heading) -> void {
+    subplot(PANEL_ROWS, PANEL_COLS, index)
+    // math.range() is lazy and the plot library needs a real vec.
+    vec: epochs = zeros(CURVE_EPOCHS)
+    for i in range(CURVE_EPOCHS) {
+        epochs[i] = i
+    }
+    // The automatic range trims outliers, which would cut off the first epochs.
+    float64: lowest = math.min(curves[0])
+    float64: highest = math.max(curves[0])
+    for k in range(array.size(curves)) {
+        lowest = math.min(lowest, math.min(curves[k]))
+        highest = math.max(highest, math.max(curves[k]))
+    }
+    xlim(0.0, CURVE_EPOCHS)
+    ylim(lowest, highest)
+    for k in range(array.size(curves)) {
+        line(epochs, curves[k], labels[k], "")
+    }
+    title(heading)
+    xlabel("epoch")
+    ylabel("log10(MSE)")
+    legend(1)
+}
+
+fun bars_panel(int: index, arr: labels, vec: times, str: heading, str: axis) -> void {
+    subplot(PANEL_ROWS, PANEL_COLS, index)
+    bar(labels, times, "ms per epoch", "steelblue")
+    title(heading)
+    xlabel(axis)
+    ylabel("ms per epoch")
+}
+
+// Runs one of the OPTIMIZERS on a fresh 2x32 relu network.
+fun run_optimizer(mat: X, mat: Y, str: optimizer, int: epochs) -> vec {
+    map: net = build_network(math.cols(X), 2, 32, "relu")
+    if optimizer == "gd" {
+        return train(net, X, Y, epochs, LEARNING_RATE)
+    }
+    int: batch_size = optimizer == "adam" ? math.rows(X) : BATCH_SIZE
+    return train_adam(net, X, Y, epochs, ADAM_LEARNING_RATE, batch_size)
+}
+
+fun benchmark_sweep(mat: X, mat: Y, str: dimension, arr: values) -> vec {
+    vec: times = zeros(array.size(values))
+    for k in range(array.size(values)) {
+        if dimension == "width" {
+            times[k] = benchmark(X, Y, 1000, 2, values[k], "relu")
+        } else if dimension == "depth" {
+            times[k] = benchmark(X, Y, 1000, values[k], 32, "relu")
+        } else if dimension == "samples" {
+            times[k] = benchmark(X, Y, values[k], 2, 32, "relu")
+        } else {
+            times[k] = benchmark(X, Y, 1000, 2, 32, values[k])
+        }
+    }
+    return times
+}
+
+fun labels_of(arr: values) -> arr {
+    arr: labels = array.empty()
+    for k in range(array.size(values)) {
+        array.push(labels, string.from(values[k]))
+    }
+    return labels
+}
+
+fun list4(int: a, int: b, int: c, int: d) -> arr {
+    arr: out = array.empty()
+    array.push(out, a)
+    array.push(out, b)
+    array.push(out, c)
+    array.push(out, d)
+    return out
+}
+
+// Data
+record: df = read_csv("diamonds.csv")
+int: N = nrow(df)
+vec: carat = min_max_scale(col_v(df, "carat"))
+vec: depth = min_max_scale(col_v(df, "depth"))
+vec: table = min_max_scale(col_v(df, "table"))
+vec: price = min_max_scale(col_v(df, "price"))
+
+mat: X = zeros(N, 3)
+mat: Y = zeros(N, 1)
+for i in range(N) {
+    X[i, 0] = carat[i]
+    X[i, 1] = depth[i]
+    X[i, 2] = table[i]
+    Y[i, 0] = price[i]
+}
+
+// Demo: a network mixing activations
+map: net = network(3)
+add_dense(net, 16, "relu")
+add_dense(net, 8, "tanh")
+add_dense(net, 8, "sigmoid")
+add_dense(net, 1, "linear")
+
+int: EPOCHS = 500
+println("Training 3-16(relu)-8(tanh)-8(sigmoid)-1 on ", N, " rows, ",
+        mapping.get(net, "params"), " parameters")
+vec: losses = train(net, X, Y, EPOCHS, 0.05)
+for epoch in range(EPOCHS) {
+    if epoch % 100 == 0 {
+        println("  epoch ", epoch, "  loss=", losses[epoch])
+    }
+}
+println("  final loss=", losses[EPOCHS - 1])
+
+float64: LEARNING_RATE = 0.05
+int: BENCH_EPOCHS = 20
+float64: ADAM_LEARNING_RATE = 0.01
+int: BATCH_SIZE = 16
+int: CURVE_EPOCHS = 300
+int: PANEL_ROWS = 2
+int: PANEL_COLS = 4
+
+arr: activations = array.empty()
+array.push(activations, "linear")
+array.push(activations, "relu")
+array.push(activations, "leaky_relu")
+array.push(activations, "tanh")
+array.push(activations, "sigmoid")
+
+// Loss comparisons
+println()
+println("Loss by network size (relu, ", CURVE_EPOCHS, " epochs)")
+arr: size_labels = array.empty()
+arr: size_curves = array.empty()
+array.push(size_labels, "1x8")
+array.push(size_curves, loss_curve(X, Y, 1, 8, "relu"))
+array.push(size_labels, "2x32")
+array.push(size_curves, loss_curve(X, Y, 2, 32, "relu"))
+array.push(size_labels, "4x64")
+array.push(size_curves, loss_curve(X, Y, 4, 64, "relu"))
+array.push(size_labels, "4x128")
+array.push(size_curves, loss_curve(X, Y, 4, 128, "relu"))
+
+println("Loss by activation (2x32, ", CURVE_EPOCHS, " epochs)")
+arr: act_curves = array.empty()
+for k in range(array.size(activations)) {
+    array.push(act_curves, loss_curve(X, Y, 2, 32, activations[k]))
+}
+
+println("Loss by optimizer (2x32 relu, batch ", BATCH_SIZE, " for adam-batch)")
+arr: optimizers = array.empty()
+array.push(optimizers, "gd")
+array.push(optimizers, "adam")
+array.push(optimizers, "adam-batch")
+arr: optimizer_curves = array.empty()
+for k in range(array.size(optimizers)) {
+    vec: losses = run_optimizer(X, Y, optimizers[k], CURVE_EPOCHS)
+    println("  ", optimizers[k], "  final loss=", losses[CURVE_EPOCHS - 1])
+    array.push(optimizer_curves, math.log(losses) / math.log(10.0))
+}
+
+// Scaling benchmark
+println()
+println("samples\tlayers\tact\tparams\tms/epoch")
+
+arr: widths = list4(8, 32, 128, 256)
+array.push(widths, 512)
+arr: depths = list4(1, 4, 8, 16)
+arr: sample_counts = array.empty()
+array.push(sample_counts, 100)
+array.push(sample_counts, 1000)
+array.push(sample_counts, 10000)
+
+vec: width_ms = benchmark_sweep(X, Y, "width", widths)
+vec: depth_ms = benchmark_sweep(X, Y, "depth", depths)
+vec: sample_ms = benchmark_sweep(X, Y, "samples", sample_counts)
+vec: act_ms = benchmark_sweep(X, Y, "activation", activations)
+
+mat: X_bench = tile_rows(X, 1000)
+mat: Y_bench = tile_rows(Y, 1000)
+vec: optimizer_ms = zeros(array.size(optimizers))
+println("optimizer\tms/epoch (2x32, 1000 rows)")
+for k in range(array.size(optimizers)) {
+    float64: start = get_tick()
+    vec: losses = run_optimizer(X_bench, Y_bench, optimizers[k], BENCH_EPOCHS)
+    optimizer_ms[k] = math.round((get_tick() - start) * 1000000.0 / BENCH_EPOCHS) / 1000.0
+    println(optimizers[k], "\t", optimizer_ms[k])
+}
+
+// All the comparisons in one figure: losses on the left, timings elsewhere
+figure(2200, 900)
+curves_panel(1, size_labels, size_curves, "Loss by network size")
+bars_panel(2, labels_of(widths), width_ms, "Cost by width (2 layers, 1000 rows)",
+           "neurons per layer")
+bars_panel(3, labels_of(depths), depth_ms, "Cost by depth (32 neurons, 1000 rows)",
+           "hidden layers")
+bars_panel(4, labels_of(sample_counts), sample_ms, "Cost by dataset size (2x32)", "rows")
+curves_panel(5, activations, act_curves, "Loss by activation (2x32)")
+curves_panel(6, optimizers, optimizer_curves, "Loss by optimizer (2x32 relu)")
+bars_panel(7, activations, act_ms, "Cost by activation (2x32, 1000 rows)", "activation")
+bars_panel(8, optimizers, optimizer_ms, "Cost by optimizer (2x32, 1000 rows)", "optimizer")
+int: bytes = savefig("nn_comparison.svg")
+println()
+println("Wrote ", bytes, " bytes to nn_comparison.svg")

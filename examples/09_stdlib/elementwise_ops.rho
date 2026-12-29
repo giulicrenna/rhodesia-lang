@@ -1,0 +1,52 @@
+/*
+  examples/09_stdlib/elementwise_ops.rho
+  Elementwise arithmetic on vec and mat. Scalars are broadcast.
+
+  Note that mat * mat is the matrix product; use math.hadamard for the
+  elementwise one.
+*/
+
+mat: A = [[8.0, 6.0], [4.0, 2.0]]
+mat: B = [[2.0, 3.0], [4.0, 1.0]]
+
+println("--- Operators ---")
+println("A / B:")
+println(A / B)
+println("24 / A:")
+println(24.0 / A)
+println("A % 3:")
+println(A % 3)
+
+println("--- Products ---")
+println("A * B (matrix product):")
+println(A * B)
+println("math.hadamard(A, B):")
+println(math.hadamard(A, B))
+
+println("--- Functions ---")
+println("math.pow(A, 2):")
+println(math.pow(A, 2))
+println("math.pow(2, v):      ", math.pow(2, [1, 2, 3]))
+println("math.sign(v):        ", math.sign([-3, 0, 5]))
+println("math.clamp(v, 0, 1): ", math.clamp([-0.5, 0.3, 1.7], 0, 1))
+println("math.maximum(v, 0):  ", math.maximum([-2, 1, 3], 0.0))
+println("math.minimum(u, v):  ", math.minimum([1, 8], [5, 2]))
+println("math.max(v):         ", math.max([-2, 1, 3]), "  (reduces to one value)")
+
+println()
+println("--- Softmax ---")
+vec: logits = [2.0, 1.0, 0.1]
+vec: shifted = math.exp(logits - math.max(logits))
+println(shifted / sum(shifted))
+
+println()
+println("--- Standardize the columns of a matrix ---")
+mat: X = [[150.0, 50.0], [160.0, 65.0], [170.0, 72.0], [180.0, 90.0]]
+int: n = math.rows(X)
+mat: column = ones(n, 1)
+mat: row = ones(1, n)
+
+mat: mu = (row * X) / n
+mat: centered = X - column * mu
+mat: sigma = math.sqrt((row * math.pow(centered, 2)) / (n - 1))
+println(centered / (column * sigma))

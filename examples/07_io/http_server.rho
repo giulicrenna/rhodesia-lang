@@ -1,0 +1,45 @@
+// Servidor HTTP mínimo
+//
+// Uso:
+//   rhodesia examples/07_io/http_server.rho
+//
+// Rutas:
+//   GET  /        saludo
+//   POST /echo    devuelve el cuerpo recibido
+//   GET  /stop    apaga el servidor
+
+int: server = net.listen(8080)
+println("Escuchando en http://localhost:8080")
+
+map: json = mapping.create()
+mapping.put(json, "Content-Type", "application/json")
+bool: corriendo = true
+
+while corriendo {
+    int: client = net.accept(server)
+    // Un cliente lento no puede bloquear al resto indefinidamente
+    net.set_timeout(client, 5)
+    record: req = net.http_read(client)
+
+    if req.error != "" {
+        println("Request descartado: ", req.error)
+    } else {
+        println(req.method, " ", req.path)
+
+        if req.method == "GET" and req.path == "/" {
+            net.http_respond(client, 200, "Hola desde Rhodesia\n")
+        } else if req.method == "POST" and req.path == "/echo" {
+            net.http_respond(client, 200, req.body, json)
+        } else if req.path == "/stop" {
+            net.http_respond(client, 200, "Adios\n")
+            corriendo = false
+        } else {
+            net.http_respond(client, 404, "No encontrado\n")
+        }
+    }
+
+    net.close(client)
+}
+
+net.close(server)
+println("Servidor detenido.")

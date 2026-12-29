@@ -1,0 +1,62 @@
+/*
+  examples/09_stdlib/random_numbers.rho
+  Seedable random numbers: math.seed, rand, randn, randint and shuffle.
+
+  With a seed the output is the same on every run and platform.
+*/
+
+math.seed(42)
+
+println("--- Draws ---")
+println("one value in [0, 1): ", math.rand())
+println("vec of 4:            ", math.rand(4))
+println("2x3 matrix:")
+println(math.rand(2, 3))
+println("normal(0, 1):        ", math.randn(4))
+println("five dice:           ", math.randint(1, 7, 5))
+
+println()
+println("--- Same seed, same sequence ---")
+math.seed(7)
+vec: first = math.rand(3)
+math.seed(7)
+vec: again = math.rand(3)
+println(first)
+println(again)
+
+println()
+println("--- Shuffling ---")
+println("permutation of 0..7: ", math.shuffle(8))
+println("shuffled vec:        ", math.shuffle([10, 20, 30, 40, 50]))
+println("shuffled rows:")
+println(math.shuffle([[1, 1], [2, 2], [3, 3]]))
+
+println()
+println("--- Train / test split ---")
+int: n_rows = 10
+arr: order = math.shuffle(n_rows)
+int: n_train = 7
+print("train rows:")
+for i in range(n_train) { print(" ", order[i]) }
+println()
+print("test rows: ")
+for i in range(n_train, n_rows) { print(" ", order[i]) }
+println()
+
+println()
+println("--- Monte Carlo estimate of pi ---")
+int: samples = 1000000
+vec: x = math.rand(samples)
+vec: y = math.rand(samples)
+// 1 for the points inside the quarter circle, 0 for the rest.
+vec: inside = math.maximum(math.sign(1.0 - (x * x + y * y)), 0.0)
+println("pi ~ ", 4.0 * sum(inside) / samples)
+
+println()
+println("--- Weight initialization (Glorot) ---")
+int: n_inputs = 64
+int: n_units = 32
+float64: limit = math.sqrt(6.0 / (n_inputs + n_units))
+mat: W = (math.rand(n_inputs, n_units) * 2.0 - 1.0) * limit
+println(math.rows(W), "x", math.cols(W), " weights within +-", limit)
+println("largest magnitude: ", math.max(math.abs(W)))

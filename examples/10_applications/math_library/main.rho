@@ -6,7 +6,17 @@ println("A comprehensive modular math library for scientific computing")
 println("")
 
 // Import the math library (resolves to libs/math/index.rho via auto-discovery)
-include math
+include core/core
+include core/trigonometry
+include linear_algebra/decompositions
+include linear_algebra/matrices
+include linear_algebra/vectors
+include numerical/integration
+include numerical/optimization
+include numerical/root_finding
+include statistics/descriptive
+include statistics/probability
+include statistics/regression
 
 println("--- Core Math Functions ---")
 

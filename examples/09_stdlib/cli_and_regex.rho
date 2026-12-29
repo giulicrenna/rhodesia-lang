@@ -1,0 +1,21 @@
+// Command line tool with os and regex:
+//   rhodesia cli_and_regex.rho ana@example.com not-an-email
+
+arr: emails = os.args()
+if array.isempty(emails) {
+    println("usage: cli_and_regex.rho <email>...")
+    os.exit(1)
+}
+
+str: user = os.env("USER", "someone")
+println(string.format("Checking {} address(es) for {}", array.size(emails), user))
+
+for email in emails {
+    // backslashes are doubled inside string literals
+    if regex.test(email, "^[\\w.+-]+@[\\w-]+\\.[\\w.]+$") {
+        arr: parts = regex.find(email, "^(.+)@(.+)$")
+        println(string.format("ok   {} (domain: {})", email, parts[2]))
+    } else {
+        println(string.format("bad  {}", email))
+    }
+}

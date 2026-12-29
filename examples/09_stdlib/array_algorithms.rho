@@ -1,0 +1,31 @@
+// sort, filter, map, reduce and string.format
+
+fun product(str: name, float64: price, int: stock) -> map {
+    map: m = mapping.create()
+    mapping.set(m, "name", name)
+    mapping.set(m, "price", price)
+    mapping.set(m, "stock", stock)
+    return m
+}
+
+arr: products = array.empty()
+array.push(products, product("yerba", 4.5, 12))
+array.push(products, product("cafe", 9.0, 0))
+array.push(products, product("azucar", 1.2, 30))
+
+arr: in_stock = array.filter(products, lambda(p) -> mapping.get(p, "stock") > 0)
+arr: by_price = array.sort(in_stock, lambda(p) -> mapping.get(p, "price"))
+
+for p in by_price {
+    println(string.format("{}: ${} ({} unidades)",
+                          mapping.get(p, "name"),
+                          mapping.get(p, "price"),
+                          mapping.get(p, "stock")))
+}
+
+arr: names = by_price.map(lambda(p) -> mapping.get(p, "name"))
+println(array.sort(names))
+
+float64: total = array.reduce(products,
+    lambda(sum, p) -> sum + mapping.get(p, "price") * mapping.get(p, "stock"), 0.0)
+println(string.format("Valor del inventario: {}", total))

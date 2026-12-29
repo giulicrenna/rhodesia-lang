@@ -68,8 +68,8 @@ println()
 // --- 5) to_dict ----------------------------------------------------------
 println("to_dict — map con vec/arr por col:")
 map: d = to_dict(df)
-int: kk = mapping.keys(d)
-println("num cols (mapping.keys devuelve count): ", kk)
+arr: kk = mapping.keys(d)
+println("cols: ", kk)
 println()
 
 // --- 6) pivot_table con aggfunc=sum --------------------------------------

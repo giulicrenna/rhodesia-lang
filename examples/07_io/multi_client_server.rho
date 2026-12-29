@@ -1,0 +1,58 @@
+// Servidor de eco para varios clientes a la vez con net.poll
+//
+// Uso:
+//   rhodesia examples/07_io/multi_client_server.rho
+//
+// Escucha en el puerto 9000. Un cliente que envía "stop" apaga el servidor.
+
+int: server = net.listen(9000)
+println("Escuchando en 0.0.0.0:9000")
+
+arr: clientes = array.create(0)
+bool: corriendo = true
+
+while corriendo {
+    arr: vigilados = array.create(0)
+    vigilados = array.push(vigilados, server)
+    for c in clientes {
+        vigilados = array.push(vigilados, c)
+    }
+
+    arr: listos = net.poll(vigilados)
+    arr: cerrados = array.create(0)
+
+    for h in listos {
+        if h == server {
+            int: nuevo = net.accept(server)
+            clientes = array.push(clientes, nuevo)
+            println("Conectado: ", nuevo)
+        } else {
+            str: msg = net.recv(h, 4096)
+            if msg == "" {
+                cerrados = array.push(cerrados, h)
+            } else if string.trim(msg) == "stop" {
+                corriendo = false
+            } else {
+                net.send(h, string.concat("eco: ", msg))
+            }
+        }
+    }
+
+    for h in cerrados {
+        net.close(h)
+        println("Desconectado: ", h)
+        arr: restantes = array.create(0)
+        for c in clientes {
+            if c != h {
+                restantes = array.push(restantes, c)
+            }
+        }
+        clientes = restantes
+    }
+}
+
+for c in clientes {
+    net.close(c)
+}
+net.close(server)
+println("Servidor detenido.")
