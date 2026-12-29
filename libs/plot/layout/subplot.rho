@@ -11,19 +11,7 @@ fun subplot(int: rows, int: cols, int: idx) -> int {
     int: cur_size = array.size(_PANELS)
     int: i = cur_size
     while i < total {
-        map: p = mapping.create()
-        mapping.put(p, "series", array.create(0))
-        mapping.put(p, "title", "")
-        mapping.put(p, "xlabel", "")
-        mapping.put(p, "ylabel", "")
-        mapping.put(p, "has_xl", 0)
-        mapping.put(p, "xl_lo", 0.0)
-        mapping.put(p, "xl_hi", 0.0)
-        mapping.put(p, "has_yl", 0)
-        mapping.put(p, "yl_lo", 0.0)
-        mapping.put(p, "yl_hi", 0.0)
-        mapping.put(p, "legend", 0)
-        array.push(_PANELS, p)
+        array.push(_PANELS, _new_panel())
         i = i + 1
     }
     int: active = idx - 1

@@ -62,7 +62,12 @@ public:
      * @brief Enter a new scope level
      */
     void enterScope() {
-        scopes_.emplace_back();
+        if (spare_.empty()) {
+            scopes_.push_back(std::make_shared<Scope>());
+            return;
+        }
+        scopes_.push_back(std::move(spare_.back()));
+        spare_.pop_back();
     }
     
     /**
@@ -70,8 +75,18 @@ public:
      */
     void exitScope() {
         if (scopes_.size() > 1) {
+            scopes_.back()->clear();
+            spare_.push_back(std::move(scopes_.back()));
             scopes_.pop_back();
         }
+    }
+
+    /** Table for another thread: same global scope, its own local scopes. */
+    SymbolTable fork() const {
+        SymbolTable child;
+        child.scopes_ = {scopes_.front()};
+        child.functions_ = functions_;
+        return child;
     }
     
     /**
@@ -87,7 +102,7 @@ public:
      */
     void declare(const std::string& name, RhoType type, const RhoValue& value,
                  SourceLocation loc = {}) {
-        auto& currentScope = scopes_.back();
+        auto& currentScope = *scopes_.back();
         
         if (currentScope.find(name) != currentScope.end()) {
             throw RuntimeError("Variable '" + name + "' already declared in this scope", loc);
@@ -103,8 +118,8 @@ public:
     void assign(const std::string& name, const RhoValue& value, SourceLocation loc = {}) {
         // Search from innermost to outermost scope
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) {
+            auto found = (*it)->find(name);
+            if (found != (*it)->end()) {
                 // Type check
                 RhoType newType = getValueType(value);
                 if (found->second.type != newType) {
@@ -132,7 +147,7 @@ public:
      */
     void assignUnchecked(const std::string& name, const RhoValue& value) {
         // Search only in current scope (loop iterator is always in current scope)
-        auto& currentScope = scopes_.back();
+        auto& currentScope = *scopes_.back();
         auto found = currentScope.find(name);
         if (found != currentScope.end()) {
             found->second.value = value;
@@ -141,8 +156,8 @@ public:
 
         // Fallback to full search (shouldn't happen in normal loop usage)
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) {
+            auto found = (*it)->find(name);
+            if (found != (*it)->end()) {
                 found->second.value = value;
                 return;
             }
@@ -155,8 +170,8 @@ public:
      */
     const RhoValue& lookup(const std::string& name, SourceLocation loc = {}) const {
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) {
+            auto found = (*it)->find(name);
+            if (found != (*it)->end()) {
                 return found->second.value;
             }
         }
@@ -169,8 +184,8 @@ public:
      */
     const Symbol* lookupSymbol(const std::string& name) const {
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) {
+            auto found = (*it)->find(name);
+            if (found != (*it)->end()) {
                 return &found->second;
             }
         }
@@ -188,7 +203,7 @@ public:
      * @brief Check if variable exists in current scope only
      */
     bool existsInCurrentScope(const std::string& name) const {
-        return scopes_.back().find(name) != scopes_.back().end();
+        return scopes_.back()->find(name) != scopes_.back()->end();
     }
     
     /**
@@ -237,7 +252,7 @@ public:
      */
     std::vector<std::string> getCurrentScopeNames() const {
         std::vector<std::string> names;
-        for (const auto& [name, _] : scopes_.back()) {
+        for (const auto& [name, _] : *scopes_.back()) {
             names.push_back(name);
         }
         return names;
@@ -252,7 +267,7 @@ public:
 
         // Iterate from outermost to innermost so inner scopes shadow outer ones
         for (const auto& scope : scopes_) {
-            for (const auto& [name, symbol] : scope) {
+            for (const auto& [name, symbol] : *scope) {
                 allSymbols[name] = symbol;
             }
         }
@@ -268,7 +283,7 @@ public:
         std::unordered_map<std::string, bool> seen;
 
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            for (const auto& [name, _] : *it) {
+            for (const auto& [name, _] : **it) {
                 if (!seen[name]) {
                     names.push_back(name);
                     seen[name] = true;
@@ -285,7 +300,7 @@ public:
     std::vector<std::pair<std::string, Symbol>> getAllGlobalSymbols() const {
         std::vector<std::pair<std::string, Symbol>> symbols;
         if (!scopes_.empty()) {
-            const auto& globalScope = scopes_[0];  // Global scope is first
+            const auto& globalScope = *scopes_[0];  // Global scope is first
             for (const auto& [name, symbol] : globalScope) {
                 symbols.emplace_back(name, symbol);
             }
@@ -310,13 +325,17 @@ public:
      */
     void clear() {
         scopes_.clear();
+        spare_.clear();
         functions_.clear();
         enterScope();
     }
 
 private:
+    using Scope = std::unordered_map<std::string, Symbol>;
+
     // Stack of scopes (outermost first)
-    std::vector<std::unordered_map<std::string, Symbol>> scopes_;
+    std::vector<std::shared_ptr<Scope>> scopes_;
+    std::vector<std::shared_ptr<Scope>> spare_;  ///< left scopes, reused
     
     // User-defined functions
     std::unordered_map<std::string, FunctionSignature> functions_;

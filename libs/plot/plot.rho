@@ -1,49 +1,10 @@
-// libs/plot/index.rho - plot library entry point.
+// libs/plot/plot.rho - public API and shared state of the plot library.
 //
 // Public API: figure, subplot, current_subplot, title, xlabel, ylabel, xlim,
 // ylim, legend, set_theme, set_linewidth, set_marker_size, set_alpha,
 // set_background_color, set_figure_size, savefig, show.
 //
-// State (figure dimensions + the panel grid + the theme) lives here because
-// Rhodesia's `include` shares function definitions only, not variable
-// declarations. Sibling sub-modules read/write these vars directly.
-//
-// File layout:
-//
-//   libs/plot/
-//     index.rho                    - this file: state vars + public API
-//     format/format.rho            - number formatting
-//     themes/themes.rho            - themes + set_theme()
-//     series/basic.rho             - line, scatter, bar, hist, area, ...
-//     series/heatmap.rho           - heatmap
-//     series/radar.rho             - radar
-//     svg/svg.rho                  - to_svg, axis ticks, panel resolver
-//     svg/render_basic.rho         - line/scatter/bar/hist/area/... SVG
-//     svg/render_grid.rho          - heatmap SVG
-//     svg/render_polar.rho         - radar SVG
-//     svg/legend.rho               - legend block
-//     layout/subplot.rho           - subplot(rows, cols, idx)
-//
-// ponytail: state vars MUST live in index.rho. Rhodesia's `include` shares
-// function definitions across sibling includes but not variable declarations
-// (each include runs its top-level statements in a private scope). So all
-// sub-files are functions-only; the shared mutable state is here.
-
-// --- Pull in functions from sub-files ---
-include plot/format/format
-include plot/themes/themes
-include plot/series/basic
-include plot/series/heatmap
-include plot/series/radar
-include plot/series/boxplot
-include plot/svg/svg
-include plot/svg/render_basic
-include plot/svg/render_grid
-include plot/svg/render_polar
-include plot/svg/render_boxplot
-include plot/svg/render_stack_bars
-include plot/svg/legend
-include plot/layout/subplot
+// `include plot` loads every .rho file of this folder as a single module.
 
 // --- Figure dimensions ---
 int: _W = 800
@@ -76,27 +37,32 @@ float64: _LINE_WIDTH = 1.5
 float64: _MARKER_SIZE = 3.0
 float64: _SERIES_ALPHA = 0.5
 
+// --- Helper: empty panel, shared by figure() and subplot() ---
+fun _new_panel() -> map {
+    map: p = mapping.create()
+    mapping.put(p, "series", array.create(0))
+    mapping.put(p, "title", "")
+    mapping.put(p, "xlabel", "")
+    mapping.put(p, "ylabel", "")
+    mapping.put(p, "has_xl", 0)
+    mapping.put(p, "xl_lo", 0.0)
+    mapping.put(p, "xl_hi", 0.0)
+    mapping.put(p, "has_yl", 0)
+    mapping.put(p, "yl_lo", 0.0)
+    mapping.put(p, "yl_hi", 0.0)
+    mapping.put(p, "legend", 0)
+    mapping.put(p, "axes_at_origin", 0)
+    mapping.put(p, "has_xa_pos", 0)
+    mapping.put(p, "xa_pos", 0.0)
+    mapping.put(p, "has_ya_pos", 0)
+    mapping.put(p, "ya_pos", 0.0)
+    return p
+}
+
 // --- Helper: current panel record ---
 fun _cur_panel() -> map {
     if array.size(_PANELS) < 1 {
-        map: p = mapping.create()
-        mapping.put(p, "series", array.create(0))
-        mapping.put(p, "title", "")
-        mapping.put(p, "xlabel", "")
-        mapping.put(p, "ylabel", "")
-        mapping.put(p, "has_xl", 0)
-        mapping.put(p, "xl_lo", 0.0)
-        mapping.put(p, "xl_hi", 0.0)
-        mapping.put(p, "has_yl", 0)
-        mapping.put(p, "yl_lo", 0.0)
-        mapping.put(p, "yl_hi", 0.0)
-        mapping.put(p, "legend", 0)
-        mapping.put(p, "axes_at_origin", 0)
-        mapping.put(p, "has_xa_pos", 0)
-        mapping.put(p, "xa_pos", 0.0)
-        mapping.put(p, "has_ya_pos", 0)
-        mapping.put(p, "ya_pos", 0.0)
-        array.push(_PANELS, p)
+        array.push(_PANELS, _new_panel())
     }
     if _CUR >= array.size(_PANELS) { _CUR = 0 }
     return _PANELS[_CUR]
@@ -117,24 +83,7 @@ fun figure(int: w, int: h) -> int {
     _NCOLS = 1
     _CUR = 0
     _PANELS = array.create(0)
-    map: p = mapping.create()
-    mapping.put(p, "series", array.create(0))
-    mapping.put(p, "title", "")
-    mapping.put(p, "xlabel", "")
-    mapping.put(p, "ylabel", "")
-    mapping.put(p, "has_xl", 0)
-    mapping.put(p, "xl_lo", 0.0)
-    mapping.put(p, "xl_hi", 0.0)
-    mapping.put(p, "has_yl", 0)
-    mapping.put(p, "yl_lo", 0.0)
-    mapping.put(p, "yl_hi", 0.0)
-    mapping.put(p, "legend", 0)
-    mapping.put(p, "axes_at_origin", 0)
-    mapping.put(p, "has_xa_pos", 0)
-    mapping.put(p, "xa_pos", 0.0)
-    mapping.put(p, "has_ya_pos", 0)
-    mapping.put(p, "ya_pos", 0.0)
-    array.push(_PANELS, p)
+    array.push(_PANELS, _new_panel())
     _CIDX = 0
     return 0
 }

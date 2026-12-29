@@ -124,6 +124,10 @@ enum class Opcode : uint8_t {
     INDEX_GET_2D,       // pop col, pop row, pop matrix, push value
     INDEX_SET,          // pop value, pop index, pop collection  (collection mutated)
     INDEX_SET_2D,       // pop value, pop col, pop row, pop matrix
+    // In-place access to a variable: the container is neither loaded nor copied.
+    // operand = (VarKind << 28) | (dims << 24) | slot, upvalue or names index
+    INDEX_GET_VAR,      // pop indices, push element
+    INDEX_SET_VAR,      // pop value, pop indices; writes into the variable
     MEMBER_GET,         // operand = names index  (field/key name)
     SLICE_GET,          // (unused; superseded by SLICE_ND)
     SLICE_ND,           // operand = dims; stack: target, then start,end per dim (null = open)
@@ -166,6 +170,10 @@ enum class Opcode : uint8_t {
     // Keyword arguments: names the args of the NEXT CALL_BUILTIN / CALL_MODULE
     KW_NAMES,           // operand = constants index of a string "a,,b" (empty = positional)
 
+    // `using` blocks
+    USING_ENTER,        // pop the resource; it is closed when the block is left, however it is left
+    USING_EXIT,         // close the innermost resource
+
     // Miscellaneous
     NOP,
     HALT
@@ -193,6 +201,9 @@ struct Instruction {
  * Nested functions are stored as RhoFunction constants whose body pointer
  * points to another Chunk (wrapped in shared_ptr<void>).
  */
+/** Where an INDEX_*_VAR instruction finds its variable. */
+enum class VarKind : int32_t { Local, Upvalue, Global };
+
 struct Chunk {
     
     // Metadata

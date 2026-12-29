@@ -35,6 +35,16 @@ struct LoadedModule {
         : path(std::move(p)), ast(std::move(a)) {}
 };
 
+/** @brief Turns __dir__ into the folder of the source file it appears in. */
+inline void bindSourceDirectory(std::vector<Token>& tokens, const std::filesystem::path& directory) {
+    for (auto& token : tokens) {
+        if (token.type == TokenType::Identifier && token.value == "__dir__") {
+            token.type = TokenType::StringLiteral;
+            token.value = std::filesystem::absolute(directory).generic_string();
+        }
+    }
+}
+
 /**
  * @brief Module loader with caching
  */
@@ -83,31 +93,37 @@ public:
         }
 
         // Resolve module path
-        std::string modulePath = resolveModulePath(moduleName);
+        // A library without index.rho is the sum of its files
+        std::vector<std::string> paths = libraryFiles(moduleName);
+        if (paths.empty()) paths.push_back(resolveModulePath(moduleName));
 
-        // Load file contents
-        std::string source = readFile(modulePath, location);
+        std::vector<StmtPtr> statements;
+        for (const auto& path : paths) {
+            std::string source = readFile(path, location);
 
-        // Lex and parse
-        Lexer lexer(source);
-        std::vector<Token> tokens;
-        try {
-            tokens = lexer.tokenize();
-        } catch (const LexerError& e) {
-            throw RuntimeError("Error in module '" + moduleName + "': " + e.what(), location);
-        }
+            std::vector<Token> tokens;
+            try {
+                Lexer lexer(source);
+                tokens = lexer.tokenize();
+                bindSourceDirectory(tokens, std::filesystem::path(path).parent_path());
+            } catch (const LexerError& e) {
+                throw RuntimeError("Error in module '" + moduleName + "' (" + path + "): " + e.what(), location);
+            }
 
-        Parser parser(std::move(tokens));
-        std::unique_ptr<ProgramNode> ast;
-        try {
-            ast = parser.parse();
-        } catch (const ParseError& e) {
-            throw RuntimeError("Parse error in module '" + moduleName + "': " + e.what(), location);
+            Parser parser(std::move(tokens));
+            try {
+                auto parsed = parser.parse();
+                for (auto& statement : parsed->statements)
+                    statements.push_back(std::move(statement));
+            } catch (const ParseError& e) {
+                throw RuntimeError("Parse error in module '" + moduleName + "' (" + path + "): " + e.what(), location);
+            }
         }
 
         // Cache the module
+        auto ast = std::make_unique<ProgramNode>(std::move(statements));
         ProgramNode* astPtr = ast.get();
-        moduleCache_[moduleName] = std::make_unique<LoadedModule>(modulePath, std::move(ast));
+        moduleCache_[moduleName] = std::make_unique<LoadedModule>(paths.front(), std::move(ast));
 
         return astPtr;
     }
@@ -187,7 +203,8 @@ private:
      * @brief Walk every libs/ search path and register each immediate subdirectory
      *        as a library namespace (e.g. "math" -> ".../libs/math"). Resolution
      *        of a bare name like `include math` later looks up libraries_ first
-     *        and returns `<lib>/index.rho`.
+     *        and loads `<lib>/index.rho`, or every .rho file in the
+     *        folder when there is no index.
      */
     void discoverLibraries() {
         for (const auto& searchPath : searchPaths_) {
@@ -206,6 +223,35 @@ private:
                 libraries_[libName] = entry.path();
             }
         }
+    }
+
+    /**
+     * @brief Sources of a library that has no index.rho, in load order.
+     *        Empty when the name is not such a library.
+     */
+    std::vector<std::string> libraryFiles(const std::string& moduleName) {
+        ensureRepoLibSearchPath();
+        std::vector<std::string> files;
+        auto library = libraries_.find(moduleName);
+        if (library == libraries_.end() || std::filesystem::exists(library->second / "index.rho"))
+            return files;
+
+        std::error_code ec;
+        for (auto it = std::filesystem::recursive_directory_iterator(library->second, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_regular_file() && it->path().extension() == ".rho")
+                files.push_back(it->path().generic_string());
+        }
+        // Subfolders first: files at the library root build on top of them
+        const std::string root = library->second.generic_string();
+        auto isRootFile = [&root](const std::string& path) {
+            return path.find('/', root.size() + 1) == std::string::npos;
+        };
+        std::sort(files.begin(), files.end(), [&](const std::string& a, const std::string& b) {
+            if (isRootFile(a) != isRootFile(b)) return isRootFile(b);
+            return a < b;
+        });
+        return files;
     }
 
     /**

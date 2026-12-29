@@ -9,12 +9,13 @@
 #ifndef RHODESIA_BUILTINS_HPP
 #define RHODESIA_BUILTINS_HPP
 
-// (EIGEN_DONT_ALIGN is set in RhoValue.hpp — it must be defined before
-// any Eigen include, which RhoValue.hpp does.)
+// (Eigen alignment macros are set in RhoValue.hpp, before any Eigen include.)
 
 #include "RhoValue.hpp"
 #include "Error.hpp"
 #include "AST.hpp"  // For CallArg
+#include "Concurrency.hpp"
+#include <optional>
 #include <unordered_map>
 #include <functional>
 
@@ -44,10 +45,24 @@
 #include <filesystem>
 #include <map>
 #include <random>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <numeric>
+#include <regex>
 // Socket portability shim (POSIX or Winsock2, depending on platform)
 #include "SocketCompat.hpp"
 
 namespace Rhodesia {
+
+/**
+ * Files and sockets draw from one sequence, so a handle names a single resource
+ * and `using` can tell which kind it holds.
+ */
+inline int64_t nextResourceHandle() {
+    static int64_t next = 1;
+    return next++;
+}
 
 /**
  * @brief File handle structure for IO operations
@@ -72,7 +87,7 @@ public:
     }
 
     int64_t openFile(const std::string& filename, std::ios::openmode mode) {
-        int64_t handle = nextHandle_++;
+        int64_t handle = nextResourceHandle();
         auto& fh = handles_[handle];
         fh.filename = filename;
         fh.mode = mode;
@@ -98,9 +113,11 @@ public:
         return true;
     }
 
+    /** Flushes every open file; used before leaving the process without destructors. */
+    void closeAll() { handles_.clear(); }
+
 private:
     std::unordered_map<int64_t, FileHandle> handles_;
-    int64_t nextHandle_ = 1;
 };
 
 /**
@@ -116,6 +133,12 @@ using BuiltinFunc = std::function<RhoValue(const std::vector<RhoValue>&, SourceL
 using ArgEvaluator = std::function<RhoValue(ExprNode&)>;
 
 #include "NetworkModule.hpp"
+#include "ElementwiseModule.hpp"
+#include "RandomModule.hpp"
+#include "JsonModule.hpp"
+#include "ArrayModule.hpp"
+#include "OsModule.hpp"
+#include "RegexModule.hpp"
 
 /**
  * @brief Registry of all built-in functions
@@ -412,6 +435,33 @@ private:
             return v1->dot(*v2);
         };
         
+        // hadamard(a, b): elementwise product of two mats or two vecs of equal shape
+        mathModule["hadamard"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+            if (args.size() != 2) {
+                throw ArgumentError::wrongCount("hadamard", 2, args.size(), loc);
+            }
+            if (const auto* a = rhoGetIf<Eigen::MatrixXd>(&args[0])) {
+                if (const auto* b = rhoGetIf<Eigen::MatrixXd>(&args[1])) {
+                    if (a->rows() != b->rows() || a->cols() != b->cols()) {
+                        throw RuntimeError::dimensionMismatch("hadamard",
+                            std::to_string(a->rows()) + "x" + std::to_string(a->cols()),
+                            std::to_string(b->rows()) + "x" + std::to_string(b->cols()), loc);
+                    }
+                    return Eigen::MatrixXd(a->cwiseProduct(*b));
+                }
+            }
+            if (const auto* a = rhoGetIf<Eigen::VectorXd>(&args[0])) {
+                if (const auto* b = rhoGetIf<Eigen::VectorXd>(&args[1])) {
+                    if (a->size() != b->size()) {
+                        throw RuntimeError::dimensionMismatch("hadamard",
+                            std::to_string(a->size()), std::to_string(b->size()), loc);
+                    }
+                    return Eigen::VectorXd(a->cwiseProduct(*b));
+                }
+            }
+            throw ArgumentError("hadamard", "expected two mat or two vec arguments", loc);
+        };
+
         // transpose(mat) -> mat, transpose(vec) -> mat (row vector)
         mathModule["transpose"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 1) {
@@ -705,15 +755,6 @@ private:
         mathModule["tanh"] = makeTrigFunc("tanh", std::tanh);
 
         // Power and root functions
-        mathModule["pow"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
-            if (args.size() != 2) {
-                throw ArgumentError::wrongCount("pow", 2, args.size(), loc);
-            }
-            double base = toDouble(args[0]);
-            double exp = toDouble(args[1]);
-            return std::pow(base, exp);
-        };
-
         mathModule["cbrt"] = makeTrigFunc("cbrt", std::cbrt);
 
         // Rounding functions
@@ -804,26 +845,6 @@ private:
         };
 
         // Utility functions
-        mathModule["clamp"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
-            if (args.size() != 3) {
-                throw ArgumentError::wrongCount("clamp", 3, args.size(), loc);
-            }
-            double value = toDouble(args[0]);
-            double minVal = toDouble(args[1]);
-            double maxVal = toDouble(args[2]);
-            return std::clamp(value, minVal, maxVal);
-        };
-
-        mathModule["sign"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
-            if (args.size() != 1) {
-                throw ArgumentError::wrongCount("sign", 1, args.size(), loc);
-            }
-            double x = toDouble(args[0]);
-            if (x > 0) return 1.0;
-            if (x < 0) return -1.0;
-            return 0.0;
-        };
-
         mathModule["lerp"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 3) {
                 throw ArgumentError::wrongCount("lerp", 3, args.size(), loc);
@@ -951,20 +972,6 @@ private:
             auto now = std::chrono::steady_clock::now();
             auto duration = now.time_since_epoch();
             return std::chrono::duration<double>(duration).count();
-        };
-
-        // rand() -> float64 - uniform random number in [0, 1)
-        // Used by Monte Carlo integration, simulated annealing, genetic algorithms.
-        // thread-local mt19937_64 — each thread gets independent streams.
-        functions_["rand"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
-            if (args.size() != 0) {
-                throw ArgumentError::wrongCount("rand", 0, args.size(), loc);
-            }
-            thread_local std::mt19937_64 gen{
-                static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count())
-            };
-            std::uniform_real_distribution<double> dist(0.0, 1.0);
-            return dist(gen);
         };
 
         // make_complex(real, imag) -> complex - create complex number
@@ -2201,8 +2208,7 @@ private:
             return str->find(*substr) != std::string::npos ? int64_t(1) : int64_t(0);
         };
 
-        // string.split(str, delimiter) -> vec (returns vector of strings as a special encoding)
-        // Note: This is a simplified version. A proper implementation would need a string array type.
+        // string.split(str, delimiter) -> arr of str
         stringModule["split"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 2) {
                 throw ArgumentError::wrongCount("string.split", 2, args.size(), loc);
@@ -2219,19 +2225,15 @@ private:
                 throw ArgumentError("string.split", "delimiter cannot be empty", loc);
             }
 
-            // For now, we'll return the count of splits as this needs array support
-            // This is a placeholder implementation
-            size_t count = 0;
-            size_t pos = 0;
-            std::string temp = *str;
-
-            while ((pos = temp.find(*delim)) != std::string::npos) {
-                count++;
-                temp = temp.substr(pos + delim->length());
+            auto parts = std::make_shared<RhoArray>();
+            size_t start = 0;
+            size_t pos;
+            while ((pos = str->find(*delim, start)) != std::string::npos) {
+                parts->push(str->substr(start, pos - start));
+                start = pos + delim->length();
             }
-            count++; // Last segment
-
-            return static_cast<int64_t>(count);
+            parts->push(str->substr(start));
+            return parts;
         };
 
         // string.join(vec_of_strings, separator) -> str
@@ -2422,6 +2424,36 @@ private:
             }
         };
 
+        // string.format("{} is {}", a, b) -> str; "{{" and "}}" are literal braces
+        stringModule["format"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+            const auto* fmt = args.empty() ? nullptr : rhoGetIf<std::string>(&args[0]);
+            if (!fmt) throw ArgumentError("string.format", "first argument must be a format string", loc);
+            std::string out;
+            size_t next = 1;
+            for (size_t i = 0; i < fmt->size(); ++i) {
+                const char c = (*fmt)[i];
+                if (c != '{' && c != '}') {
+                    out += c;
+                    continue;
+                }
+                const char following = i + 1 < fmt->size() ? (*fmt)[i + 1] : '\0';
+                if (following == c) {
+                    out += c;
+                } else if (c == '{' && following == '}') {
+                    if (next >= args.size())
+                        throw ArgumentError("string.format", "more {} than values", loc);
+                    out += valueToString(args[next++]);
+                } else {
+                    throw ArgumentError("string.format",
+                        std::string("unmatched '") + c + "' (write it twice for a literal one)", loc);
+                }
+                ++i;
+            }
+            if (next != args.size())
+                throw ArgumentError("string.format", "more values than {}", loc);
+            return out;
+        };
+
         // string.from(v) -> str — convert int/float/bool to string
         stringModule["from"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 1)
@@ -2587,8 +2619,7 @@ private:
             return *mapPtr;
         };
 
-        // mapping.keys(map) -> vec (vector of key indices/count - simplified)
-        // Note: This returns the count of keys since we don't have string arrays yet
+        // mapping.keys(map) -> arr of str, sorted
         mappingModule["keys"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("mapping.keys", 1, args.size(), loc);
@@ -2599,12 +2630,14 @@ private:
                 throw ArgumentError("mapping.keys", "argument must be map", loc);
             }
 
-            // For now, return count as we need string array support
-            return static_cast<int64_t>((*mapPtr)->size());
+            auto sorted = (*mapPtr)->keys();
+            std::sort(sorted.begin(), sorted.end());
+            auto keys = std::make_shared<RhoArray>();
+            for (const auto& key : sorted) keys->push(key);
+            return keys;
         };
 
-        // mapping.values(map) -> vec (vector of values - simplified)
-        // Note: This returns the count of values since we don't have proper array support yet
+        // mapping.values(map) -> arr, ordered by key
         mappingModule["values"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("mapping.values", 1, args.size(), loc);
@@ -2615,8 +2648,11 @@ private:
                 throw ArgumentError("mapping.values", "argument must be map", loc);
             }
 
-            // For now, return count as we need mixed-type array support
-            return static_cast<int64_t>((*mapPtr)->size());
+            auto sorted = (*mapPtr)->keys();
+            std::sort(sorted.begin(), sorted.end());
+            auto values = std::make_shared<RhoArray>();
+            for (const auto& key : sorted) values->push((*mapPtr)->get(key));
+            return values;
         };
 
         // mapping.update(map1, map2) -> map1 (merge map2 into map1)
@@ -3460,6 +3496,57 @@ private:
 
         registerNetworkModule(modules_, moduleConstants_);
 
+        // Registered after the globals above, so the new names stay under math.*
+        // and cannot shadow functions that scripts already define.
+        registerElementwiseModule(modules_);
+        registerJsonModule(modules_);
+        registerRandomModule(functions_, modules_);
+        registerArrayAlgorithms(modules_);
+        registerOsModule(modules_);
+        registerRegexModule(modules_);
+        for (const char* name : {"pow", "sign", "clamp"}) {
+            functions_[name] = modules_["math"][name];
+        }
+        registerModuleParamNames("math", "seed",     {"seed"});
+        registerModuleParamNames("math", "maximum",  {"a", "b"});
+        registerModuleParamNames("math", "minimum",  {"a", "b"});
+
+        // datetime.monotonic() -> float64 seconds from a clock that never goes back
+        dtModule["monotonic"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+            if (!args.empty()) throw ArgumentError::wrongCount("datetime.monotonic", 0, args.size(), loc);
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        };
+
+        // datetime.sleep(seconds); other threads keep running meanwhile
+        dtModule["sleep"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+            if (args.size() != 1) throw ArgumentError::wrongCount("datetime.sleep", 1, args.size(), loc);
+            const double seconds = toDouble(args[0]);
+            if (!(seconds >= 0)) throw ArgumentError("datetime.sleep", "seconds must not be negative", loc);
+            concurrency::Unlocked unlocked;
+            std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+            return int64_t(0);
+        };
+
+        auto& threadModule = modules_["thread"];
+
+        // thread.spawn(fn, args...) runs fn(args...) on another thread
+        threadModule["spawn"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+            if (args.empty() || !std::holds_alternative<std::shared_ptr<RhoFunction>>(args[0]))
+                throw ArgumentError("thread.spawn", "first argument must be a function", loc);
+            if (!concurrency::forker) throw RuntimeError("thread.spawn: not available here", loc);
+            concurrency::spawn(concurrency::forker(args[0], {args.begin() + 1, args.end()}));
+            return int64_t(0);
+        };
+
+        // thread.join([limit]) waits until at most `limit` spawned threads are running
+        threadModule["join"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+            if (args.size() > 1) throw ArgumentError::wrongCount("thread.join", 1, args.size(), loc);
+            const int limit = args.empty() ? 0 : static_cast<int>(toInt(args[0]));
+            if (limit < 0) throw ArgumentError("thread.join", "limit must not be negative", loc);
+            concurrency::join(limit);
+            return int64_t(0);
+        };
+
         // Register parameter names so the dispatcher can resolve keyword args
         // to positional indices. Only the most common builtins are listed —
         // the rest still work positionally (and error on keyword args).
@@ -3472,6 +3559,7 @@ private:
 
         registerModuleParamNames("math", "norm",     {"v"});
         registerModuleParamNames("math", "dot",      {"a", "b"});
+        registerModuleParamNames("math", "hadamard", {"a", "b"});
         registerModuleParamNames("math", "transpose",{"m"});
         registerModuleParamNames("math", "inv",      {"m"});
         registerModuleParamNames("math", "sum",      {"v"});

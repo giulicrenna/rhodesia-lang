@@ -270,6 +270,7 @@ private:
             case '/': return Token(TokenType::Slash, "/", startLoc);
             case '%': return Token(TokenType::Percent, "%", startLoc);
             case '?': return Token(TokenType::Question, "?", startLoc);
+            case '@': return Token(TokenType::At, "@", startLoc);
             
             // Two-character tokens
             case '-':

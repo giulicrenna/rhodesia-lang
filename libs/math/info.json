@@ -1,5 +1,5 @@
 {
-  "_note": "Documentation only. The runtime and LSP use filesystem discovery under libs/<name>/index.rho. The modules[] tree was removed; this file's exports[] and dependencies sections remain as human-readable reference.",
+  "_note": "Documentation only. The runtime and LSP use filesystem discovery under libs/<name>/. The modules[] tree was removed; this file's exports[] and dependencies sections remain as human-readable reference.",
   "name": "rhodesia-math",
   "version": "1.0.0",
   "description": "Comprehensive mathematical library for the Rhodesia programming language, providing core mathematical functions, linear algebra operations, numerical methods, and statistical analysis.",

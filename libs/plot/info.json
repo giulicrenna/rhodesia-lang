@@ -4,7 +4,7 @@
   "description": "Matplotlib-like 2D plotting for Rhodesia. Generates SVG via pure .rho; no C++ extensions, no native deps. Import with: include plot",
   "author": "Rhodesia community",
   "license": "MIT",
-  "entry": "index.rho",
+  "entry": ".",
   "exports": [
     {"name": "figure",       "type": "function", "signature": "int: width, int: height -> int"},
     {"name": "line",         "type": "function", "signature": "vec: x, vec: y, str: label, str: color -> int"},

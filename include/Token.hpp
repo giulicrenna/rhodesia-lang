@@ -105,6 +105,7 @@ enum class TokenType {
 
     // Operators - Ternary
     Question,        // ?
+    At,              // @
 
     // Delimiters
     LParen,          // (
@@ -199,6 +200,7 @@ inline std::string tokenTypeToString(TokenType type) {
         {TokenType::GreaterEqual, ">="},
         {TokenType::Assign, "="},
         {TokenType::Question, "?"},
+        {TokenType::At, "@"},
         {TokenType::LParen, "("},
         {TokenType::RParen, ")"},
         {TokenType::LBracket, "["},

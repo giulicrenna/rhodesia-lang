@@ -4,7 +4,7 @@
   "description": "Pandas-like DataFrames for Rhodesia. Columnar storage, functional/immutable API, no C++ extensions, pure .rho. Import with: include flash",
   "author": "Rhodesia community",
   "license": "MIT",
-  "entry": "index.rho",
+  "entry": ".",
   "exports": [
     {"name": "frame",          "type": "function", "signature": "() -> record"},
     {"name": "frame_from_cols","type": "function", "signature": "map, arr, map -> record"},

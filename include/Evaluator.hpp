@@ -47,8 +47,21 @@ public:
      * @return Final result value
      */
     RhoValue evaluate(ProgramNode& program) {
-        program.accept(*this);
-        return result_;
+        return concurrency::runProgram(forker(), caller(), [&] {
+            program.accept(*this);
+            return result_;
+        });
+    }
+
+    /** @brief Call a function value with already evaluated positional arguments. */
+    RhoValue callWithValues(const std::shared_ptr<RhoFunction>& func,
+                            const std::vector<RhoValue>& values, SourceLocation loc = {}) {
+        if (func->isNative()) return func->callNative(values);
+        const std::vector<ParamDescriptor> descriptors = descriptorsOf(*func);
+        if (values.size() != descriptors.size())
+            throw RuntimeError("expected " + std::to_string(descriptors.size()) + " arguments, got "
+                               + std::to_string(values.size()), loc);
+        return runFunction(*func, descriptors, values, loc);
     }
 
     /**
@@ -222,10 +235,10 @@ public:
         if (symbols_.exists(node.object)) {
             RhoValue obj = symbols_.lookup(node.object, node.location);
 
-            // vec/mat .map(fn) — element-wise mapping (always available, no include)
+            // arr/vec/mat .map(fn) — element-wise mapping (always available, no include)
             if (node.member == "map") {
                 RhoType rt = getValueType(obj);
-                if (rt == RhoType::Vec || rt == RhoType::Mat) {
+                if (rt == RhoType::Arr || rt == RhoType::Vec || rt == RhoType::Mat) {
                     if (!node.isCalled) {
                         throw RuntimeError(".map() requires parentheses and a function argument",
                                            node.location);
@@ -295,10 +308,10 @@ public:
         node.object->accept(*this);
         RhoValue obj = result_;
 
-        // vec/mat .map(fn) — element-wise mapping (always available, no include)
+        // arr/vec/mat .map(fn) — element-wise mapping (always available, no include)
         if (node.field == "map") {
             RhoType rt = getValueType(obj);
-            if (rt == RhoType::Vec || rt == RhoType::Mat) {
+            if (rt == RhoType::Arr || rt == RhoType::Vec || rt == RhoType::Mat) {
                 if (!node.isCalled) {
                     throw RuntimeError(".map() requires parentheses and a function argument",
                                        node.location);
@@ -654,6 +667,13 @@ public:
         node.iterable->accept(*this);
         RhoValue iterable = result_;
 
+        // Tuples iterate like arrays, as in the VM
+        if (const auto* tuple = std::get_if<std::shared_ptr<RhoTuple>>(&iterable)) {
+            auto items = std::make_shared<RhoArray>();
+            for (const auto& item : **tuple) items->push(item);
+            iterable = items;
+        }
+
         if (std::holds_alternative<std::shared_ptr<RangeGenerator>>(iterable)) {
             // Handle RangeGenerator (lazy evaluation)
             auto rangeGen = std::get<std::shared_ptr<RangeGenerator>>(iterable);
@@ -772,13 +792,13 @@ public:
             node.body->accept(*this);
         } catch (...) {
             // Even if there's an exception, we need to close the resource
-            // Call io.close() on the resource
-            closeResource(resource, node.location);
+            // Close the file or socket
+            closeResource(resource);
             throw; // Re-throw the exception
         }
 
         // Normally close the resource after execution
-        closeResource(resource, node.location);
+        closeResource(resource);
     }
 
     void visit(ThrowNode& node) override {
@@ -816,8 +836,14 @@ public:
 
             // Execute the catch block
             node.catchClause.body->accept(*this);
-        } catch (const RhoError& e) {
-            // Built-in Rhodesia error - convert to string and bind to catch variable
+        } catch (const ReturnValue&) {
+            throw;
+        } catch (const BreakException&) {
+            throw;
+        } catch (const ContinueException&) {
+            throw;
+        } catch (const std::exception& e) {
+            // Any other error - convert to string and bind to catch variable
             ScopeGuard catchGuard(symbols_);
 
             // Bind the error message as a string
@@ -964,6 +990,25 @@ private:
     SymbolTable symbols_;
     RhoValue result_;
     std::shared_ptr<ModuleLoader> moduleLoader_;
+
+    concurrency::Caller caller() {
+        return [this](const RhoValue& fn, const std::vector<RhoValue>& args) {
+            return callWithValues(std::get<std::shared_ptr<RhoFunction>>(fn), args);
+        };
+    }
+
+    concurrency::Forker forker() {
+        return [this](const RhoValue& fn, std::vector<RhoValue> args) -> concurrency::Task {
+            auto child = std::make_shared<Evaluator>(moduleLoader_);
+            child->symbols_ = symbols_.fork();
+            auto func = std::get<std::shared_ptr<RhoFunction>>(fn);
+            return [child, func, args = std::move(args)] {
+                concurrency::forker = child->forker();
+                concurrency::caller = child->caller();
+                child->callWithValues(func, args);
+            };
+        };
+    }
 
     /**
      * @brief Import a specific symbol from a module's symbol table with optional alias
@@ -1692,6 +1737,14 @@ private:
     }
 
     RhoValue applyDiv(const RhoValue& left, const RhoValue& right, SourceLocation loc) {
+        if (rhoHolds<Eigen::MatrixXd>(right) ||
+            (rhoHolds<Eigen::MatrixXd>(left) && !isScalar(right))) {
+            return elementwise<2>("/", {&left, &right}, loc, [&loc](const auto& v) {
+                if (v[1] == 0.0) throw RuntimeError::divisionByZero(loc);
+                return v[0] / v[1];
+            });
+        }
+
         return rhoVisit([&loc](const auto& l, const auto& r) -> RhoValue {
             using L = std::decay_t<decltype(l)>;
             using R = std::decay_t<decltype(r)>;
@@ -1759,6 +1812,15 @@ private:
     }
 
     RhoValue applyMod(const RhoValue& left, const RhoValue& right, SourceLocation loc) {
+        auto isContainer = [](const RhoValue& v) {
+            return rhoHolds<Eigen::VectorXd>(v) || rhoHolds<Eigen::MatrixXd>(v);
+        };
+        if (isContainer(left) || isContainer(right)) {
+            return elementwise<2>("%", {&left, &right}, loc, [&loc](const auto& v) {
+                if (v[1] == 0.0) throw RuntimeError::divisionByZero(loc);
+                return std::fmod(v[0], v[1]);
+            });
+        }
         if (!isScalar(left) || !isScalar(right)) {
             throw TypeError::incompatibleBinaryOp("%", getValueType(left), getValueType(right));
         }
@@ -1835,28 +1897,6 @@ private:
     }
 
     /**
-     * @brief Close a resource (file handle) by calling io.close()
-     */
-    void closeResource(const RhoValue& resource, SourceLocation loc) {
-        // Resource should be an int (file handle)
-        if (!std::holds_alternative<int64_t>(resource)) {
-            // If it's not an int, we can't close it via io.close()
-            return;
-        }
-
-        int64_t handle = std::get<int64_t>(resource);
-
-        // Call io.close(handle)
-        std::vector<RhoValue> args = {handle};
-        try {
-            Builtins::instance().callModule("io", "close", args, loc);
-        } catch (...) {
-            // Ignore errors during cleanup
-            // We don't want to mask the original exception
-        }
-    }
-
-    /**
      * @brief Apply a function element-wise over a vec or mat receiver
      *
      * Used by `v.map(fn)` and `m.map(fn)` syntax. The function must accept
@@ -1866,6 +1906,10 @@ private:
                          const std::shared_ptr<RhoFunction>& fn,
                          SourceLocation loc) {
         RhoType rt = getValueType(receiver);
+        if (rt == RhoType::Arr) {
+            return Builtins::instance().callModule(
+                "array", "map", std::vector<RhoValue>{receiver, RhoValue{fn}}, loc);
+        }
         if (rt != RhoType::Vec && rt != RhoType::Mat) {
             throw TypeError(".map() requires vec or mat receiver (got "
                             + typeToString(rt) + ")", loc);
@@ -2056,14 +2100,21 @@ private:
             return func->callNative(positional);
         }
 
-        // Build ParamDescriptor list from the closure's stored descriptors.
-        // If the closure has none (e.g. legacy call), fall back to a positional
-        // list built from names + paramTypes for a graceful error message.
-        std::vector<ParamDescriptor> descriptors = func->paramDescriptors();
+        const std::vector<ParamDescriptor> descriptors = descriptorsOf(*func);
+        std::vector<RhoValue> bound = bindArguments(descriptors, callArgs, "<lambda>", loc);
+        return runFunction(*func, descriptors, bound, loc);
+    }
+
+    /**
+     * Parameter list of a function value. A closure without descriptors gets a
+     * positional one built from names + paramTypes.
+     */
+    static std::vector<ParamDescriptor> descriptorsOf(RhoFunction& func) {
+        std::vector<ParamDescriptor> descriptors = func.paramDescriptors();
         if (descriptors.empty()) {
-            descriptors.reserve(func->params().size());
-            const auto& names = func->params();
-            const auto& types = func->paramTypes();
+            descriptors.reserve(func.params().size());
+            const auto& names = func.params();
+            const auto& types = func.paramTypes();
             for (size_t i = 0; i < names.size(); ++i) {
                 ParamDescriptor d;
                 d.name = names[i];
@@ -2071,8 +2122,11 @@ private:
                 descriptors.push_back(std::move(d));
             }
         }
+        return descriptors;
+    }
 
-        std::vector<RhoValue> bound = bindArguments(descriptors, callArgs, "<lambda>", loc);
+    RhoValue runFunction(RhoFunction& func, const std::vector<ParamDescriptor>& descriptors,
+                         const std::vector<RhoValue>& bound, SourceLocation loc) {
 
         // Create new scope for function execution
         ScopeGuard funcGuard(symbols_);
@@ -2083,7 +2137,7 @@ private:
 
         // Restore closure environment, skipping any name that a parameter
         // will bind. The parameter is the visible binding inside the lambda.
-        for (const auto& [name, value] : func->closure()) {
+        for (const auto& [name, value] : func.closure()) {
             if (paramSet.count(name)) continue;
             symbols_.declare(name, getValueType(value), value, loc);
         }
@@ -2094,9 +2148,9 @@ private:
         }
 
         // Get the body and execute it
-        void* bodyPtr = func->body().get();
+        void* bodyPtr = func.body().get();
 
-        if (func->isExpression()) {
+        if (func.isExpression()) {
             // Expression lambda: evaluate expression and return result
             ExprNode* exprNode = static_cast<ExprNode*>(bodyPtr);
             exprNode->accept(*this);

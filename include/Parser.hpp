@@ -40,7 +40,8 @@ public:
         
         while (!isAtEnd()) {
             try {
-                statements.push_back(parseStatement());
+                if (match(TokenType::At)) parseDecorated(statements);
+                else statements.push_back(parseStatement());
             } catch (const ParseError& e) {
                 // Error recovery: skip to next statement
                 synchronize();
@@ -54,6 +55,7 @@ public:
 private:
     std::vector<Token> tokens_;
     size_t current_;
+    std::unordered_map<std::string, size_t> defaultStarts_;  ///< param -> first token of its default
     
     
     const Token& peek() const {
@@ -297,6 +299,108 @@ private:
     }
 
     /**
+     * @brief Desugar `@deco(args)` over a top-level `fun`.
+     *
+     * The declaration is followed by `deco(target, args)`, where target is
+     * record{name, fn, params, invoke}: params is a tuple of
+     * record{name, type, required, default} and invoke(arr) calls the function
+     * with one element per parameter. refs maps each keyword argument given as
+     * a variable, or as a call on one (`list_of(Item)`), to that variable's
+     * name. Stacked decorators apply bottom-up.
+     */
+    void parseDecorated(std::vector<StmtPtr>& statements) {
+        std::vector<ExprPtr> decorators;
+        do {
+            SourceLocation loc = previous().location;
+            std::string name = consume(TokenType::Identifier, "decorator name after '@'").value;
+            if (match(TokenType::LParen))
+                decorators.push_back(parseFunctionCall(name, loc));
+            else
+                decorators.push_back(std::make_unique<FunctionCallNode>(name, std::vector<CallArg>{}, loc));
+        } while (match(TokenType::At));
+
+        consume(TokenType::KwFun, "'fun' after decorator");
+        defaultStarts_.clear();
+        StmtPtr declaration = parseFunctionDecl();
+        const auto& function = static_cast<const FunctionDeclNode&>(*declaration);
+        const SourceLocation loc = function.location;
+        const std::string name = function.name;
+        const std::string invokerName = "__invoke_" + name;
+
+        std::vector<CallArg> forwarded;
+        for (size_t i = 0; i < function.params.size(); ++i) {
+            if (function.params[i].isVariadic)
+                throw ParseError("decorated function '" + name + "' cannot be variadic", loc);
+            std::vector<ExprPtr> index;
+            index.push_back(std::make_unique<IntLiteralNode>(static_cast<int64_t>(i), loc));
+            auto element = std::make_unique<IndexAccessNode>(
+                std::make_unique<IdentifierNode>("__args", loc), std::move(index), loc);
+            forwarded.push_back(CallArg{"", std::shared_ptr<ExprNode>(element.release())});
+        }
+
+        std::vector<FunctionParam> invokerParams(1);
+        invokerParams[0].type = RhoType::Arr;
+        invokerParams[0].name = "__args";
+        invokerParams[0].location = loc;
+        std::vector<StmtPtr> invokerBody;
+        invokerBody.push_back(std::make_unique<ReturnNode>(
+            std::make_unique<FunctionCallNode>(name, std::move(forwarded), loc), loc));
+        auto invoker = std::make_unique<FunctionDeclNode>(
+            invokerName, std::move(invokerParams), RhoType::Void,
+            std::make_unique<BlockNode>(std::move(invokerBody), loc), loc);
+
+        const std::vector<FunctionParam> declared = function.params;
+        statements.push_back(std::move(declaration));
+        statements.push_back(std::move(invoker));
+
+        for (auto it = decorators.rbegin(); it != decorators.rend(); ++it) {
+            std::vector<std::pair<std::string, ExprPtr>> fields;
+            fields.emplace_back("name", std::make_unique<StringLiteralNode>(name, loc));
+            fields.emplace_back("fn", std::make_unique<IdentifierNode>(name, loc));
+            std::vector<ExprPtr> signatures;
+            for (const auto& param : declared) signatures.push_back(describeParam(param));
+            fields.emplace_back("params", std::make_unique<TupleLiteralNode>(std::move(signatures), loc));
+            fields.emplace_back("invoke", std::make_unique<IdentifierNode>(invokerName, loc));
+
+            auto* call = static_cast<FunctionCallNode*>(it->get());
+            std::vector<std::pair<std::string, ExprPtr>> refs;
+            for (const auto& arg : call->arguments) {
+                const ExprNode* value = arg.value.get();
+                const auto* wrapper = dynamic_cast<const FunctionCallNode*>(value);
+                if (wrapper && wrapper->arguments.size() == 1) value = wrapper->arguments[0].value.get();
+                const auto* variable = dynamic_cast<const IdentifierNode*>(value);
+                if (!arg.name.empty() && variable)
+                    refs.emplace_back(arg.name, std::make_unique<StringLiteralNode>(variable->name, loc));
+            }
+            fields.emplace_back("refs", std::make_unique<RecordLiteralNode>(std::move(refs), loc));
+
+            auto record = std::make_unique<RecordLiteralNode>(std::move(fields), loc);
+            call->arguments.insert(call->arguments.begin(),
+                                   CallArg{"", std::shared_ptr<ExprNode>(record.release())});
+            statements.push_back(std::make_unique<ExprStmtNode>(std::move(*it), loc));
+        }
+    }
+
+    /** @brief record{name, type, required, default} for one parameter. */
+    ExprPtr describeParam(const FunctionParam& param) {
+        const SourceLocation loc = param.location;
+        ExprPtr value = std::make_unique<NullLiteralNode>(loc);
+        if (param.defaultValue) {
+            // Parsed again because the declaration already owns the first tree
+            const size_t resume = current_;
+            current_ = defaultStarts_.at(param.name);
+            value = parseExpression();
+            current_ = resume;
+        }
+        std::vector<std::pair<std::string, ExprPtr>> fields;
+        fields.emplace_back("name", std::make_unique<StringLiteralNode>(param.name, loc));
+        fields.emplace_back("type", std::make_unique<StringLiteralNode>(typeToString(param.type), loc));
+        fields.emplace_back("required", std::make_unique<BoolLiteralNode>(!param.defaultValue, loc));
+        fields.emplace_back("default", std::move(value));
+        return std::make_unique<RecordLiteralNode>(std::move(fields), loc);
+    }
+
+    /**
      * @brief Parse function declaration
      */
     StmtPtr parseFunctionDecl() {
@@ -321,6 +425,7 @@ private:
                 Token pname = consume(TokenType::Identifier, "parameter name");
                 param.name = pname.value;
                 if (match(TokenType::Assign)) {
+                    defaultStarts_[param.name] = current_;
                     param.defaultValue = std::shared_ptr<ExprNode>(parseExpression().release());
                 }
                 params.push_back(param);

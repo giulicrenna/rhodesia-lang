@@ -272,6 +272,9 @@ struct CallFrame {
     size_t                    ip;       ///< Instruction pointer (index into code)
     size_t                    bp;       ///< Base pointer: index of arg0 on stack_
     RhoFunction*              closure;  ///< Current closure (nullptr for top-level); kept alive by the callee slot bp-1
+    size_t                    iterDepth = 0; ///< iterStack_.size() on entry
+    size_t                    tryDepth  = 0; ///< tryStack_.size() on entry
+    size_t                    usingDepth = 0; ///< usings_.size() on entry
 };
 
 
@@ -282,6 +285,8 @@ struct TryFrame {
     int32_t catchTarget;  ///< Absolute instruction index of the catch handler
     size_t  stackDepth;   ///< stack_.size() to restore on exception
     size_t  frameDepth;   ///< frames_.size() to restore on exception
+    size_t  iterDepth;    ///< iterStack_.size() to restore on exception
+    size_t  usingDepth;   ///< usings_.size() to restore on exception
     std::string catchVar; ///< (informational; actual binding done by CATCH_BIND)
 };
 
@@ -291,6 +296,11 @@ struct TryFrame {
 
 class VM {
 public:
+    VM() = default;
+
+    /** An error nobody caught still closes the open `using` resources. */
+    ~VM() { closeUsings(0); }
+
     
     // Public API
     
@@ -308,6 +318,7 @@ public:
         frames_.clear();
         tryStack_.clear();
         iterStack_.clear();
+        usings_.clear();
 
         // Reserve locals for the main chunk.
         size_t numLocals = static_cast<size_t>(mainChunk->numLocals);
@@ -321,21 +332,53 @@ public:
             /*closure=*/nullptr
         });
 
-        return execute();
+        return concurrency::runProgram(forker(), caller(), [this] { return execute(); });
     }
 
 private:
+    /** State shared with the VMs of the threads started by this program. */
+    struct Globals {
+        std::unordered_map<std::string, RhoValue> values;
+        std::vector<RhoValue> graveyard;  ///< overwritten global functions, kept alive
+    };
+
+    VM(std::shared_ptr<Globals> state, std::shared_ptr<Evaluator> evaluator)
+        : state_(std::move(state)), evaluator_(std::move(evaluator)) {
+        stack_.reserve(1u << 14);
+        frames_.reserve(256);
+    }
+
+    concurrency::Caller caller() {
+        return [this](const RhoValue& fn, const std::vector<RhoValue>& args) {
+            return callValue(fn, args);
+        };
+    }
+
+    concurrency::Forker forker() {
+        return [this](const RhoValue& fn, std::vector<RhoValue> args) -> concurrency::Task {
+            evaluator();  // built here so the threads share it
+            std::shared_ptr<VM> child(new VM(state_, evaluator_));
+            return [child, fn, args = std::move(args)] {
+                concurrency::forker = child->forker();
+                concurrency::caller = child->caller();
+                child->callValue(fn, args);
+            };
+        };
+    }
+
     
     // VM state
     
     ValueStack                               stack_;
     std::vector<CallFrame>                   frames_;
     std::vector<TryFrame>                    tryStack_;
-    std::unordered_map<std::string, RhoValue> globals_;
+    std::shared_ptr<Globals>                 state_ = std::make_shared<Globals>();
+    std::unordered_map<std::string, RhoValue>& globals_ = state_->values;
     std::vector<std::shared_ptr<RhoIterator>> iterStack_;
-    std::vector<RhoValue>                    graveyard_;  ///< overwritten global functions, kept alive
+    std::vector<RhoValue>                    usings_;  ///< resources of the open `using` blocks
+    std::vector<RhoValue>&                   graveyard_ = state_->graveyard;
     std::vector<RhoValue>                    argBuf_;  ///< reused arg vector for builtin calls
-    std::unique_ptr<Evaluator>               evaluator_;
+    std::shared_ptr<Evaluator>               evaluator_;
     size_t                                   returnDepth_ = 0;  ///< frame depth at which RETURN leaves execute()
     const std::string*                       pendingKw_ = nullptr;  ///< set by KW_NAMES for the next call
 
@@ -520,6 +563,79 @@ private:
         return slot;
     }
 
+    /** Variable addressed by an INDEX_*_VAR operand. */
+    RhoValue& variableRef(int32_t operand) {
+        const auto kind = static_cast<VarKind>(operand >> 28);
+        const size_t index = static_cast<size_t>(operand & 0xFFFFFF);
+        if (kind == VarKind::Local) {
+            const size_t slot = frame().bp + index;
+            if (slot >= stack_.size()) throw VMError("indexed local: slot out of range");
+            return stack_[slot];
+        }
+        if (kind == VarKind::Upvalue) {
+            if (!frame().closure) throw VMError("indexed upvalue: no active closure");
+            auto* box = upvalueBoxRaw(*frame().closure);
+            if (!box || index >= box->values.size())
+                throw VMError("indexed upvalue: index out of range");
+            return box->values[index];
+        }
+        RhoValue* slot = globalSlot(chunk(), index, false);
+        if (!slot) throw RuntimeError::undefinedVariable(chunk().names[index], currentLoc());
+        return *slot;
+    }
+
+    /** Element of a vec or mat for in-range integer indices, nullptr otherwise. */
+    static double* elementPtr(RhoValue& target, const RhoValue* idx, size_t dims) {
+        const auto* i = std::get_if<int64_t>(&idx[0]);
+        if (!i || *i < 0) return nullptr;
+        if (dims == 1) {
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&target);
+            return vec && *i < vec->size() ? &(*vec)(*i) : nullptr;
+        }
+        const auto* j = std::get_if<int64_t>(&idx[1]);
+        auto* mat = rhoGetIf<Eigen::MatrixXd>(&target);
+        if (!j || *j < 0 || !mat || *i >= mat->rows() || *j >= mat->cols()) return nullptr;
+        return &(*mat)(*i, *j);
+    }
+
+    void indexGetVar(int32_t operand) {
+        const size_t dims = static_cast<size_t>((operand >> 24) & 0xF);
+        if (stack_.size() < dims) throw VMError("Stack underflow");
+        RhoValue& target = variableRef(operand);
+        const RhoValue* idx = &stack_[stack_.size() - dims];
+
+        RhoValue result;
+        if (const double* element = elementPtr(target, idx, dims)) {
+            result = *element;
+        } else {
+            // Maps, arrays, tuples and every error message.
+            result = evaluator().vmIndexGet(target, std::vector<RhoValue>(idx, idx + dims),
+                                            currentLoc());
+        }
+        for (size_t k = 0; k < dims; ++k) stack_.pop_back();
+        push(std::move(result));
+    }
+
+    void indexSetVar(int32_t operand) {
+        const size_t dims = static_cast<size_t>((operand >> 24) & 0xF);
+        if (stack_.size() < dims + 1) throw VMError("Stack underflow");
+        RhoValue& target = variableRef(operand);
+        const RhoValue* idx = &stack_[stack_.size() - dims - 1];
+        const RhoValue& value = stack_.back();
+
+        double* element = elementPtr(target, idx, dims);
+        const auto* real = std::get_if<double>(&value);
+        const auto* integer = std::get_if<int64_t>(&value);
+        if (element && (real || integer)) {
+            *element = real ? *real : static_cast<double>(*integer);
+        } else {
+            RhoValue updated = evaluator().vmIndexSet(
+                target, std::vector<RhoValue>(idx, idx + dims), value, currentLoc());
+            target = std::move(updated);
+        }
+        for (size_t k = 0; k <= dims; ++k) stack_.pop_back();
+    }
+
     /** Cached builtin (module == nullptr-name) or module-function pointer for a names[] index. */
     const BuiltinFunc* cachedCallable(Chunk& c, size_t nameIdx, bool isModule) {
         if (c.callCache.size() != c.names.size())
@@ -630,8 +746,7 @@ private:
     /**
      * Call any function value from C++ (used by .map and similar), running a
      * nested dispatch loop for bytecode functions until that call returns.
-     * shortcut: a try/catch in an outer frame does not catch errors raised
-     * inside the nested call; they propagate as C++ exceptions instead.
+     * Errors caught by a try outside the call leave it as C++ exceptions.
      */
     RhoValue callValue(const RhoValue& fn, const std::vector<RhoValue>& args) {
         size_t depth = frames_.size();
@@ -651,8 +766,10 @@ private:
         }
     }
 
-    /** vec/mat .map(fn): apply fn to every element, as Evaluator::applyVecMap does. */
+    /** arr/vec/mat .map(fn): apply fn to every element, as Evaluator::applyVecMap does. */
     RhoValue vecMap(const RhoValue& recv, const RhoValue& fn) {
+        if (std::holds_alternative<std::shared_ptr<RhoArray>>(recv))
+            return Builtins::instance().callModule("array", "map", std::vector<RhoValue>{recv, fn});
         if (const auto* v = rhoGetIf<Eigen::VectorXd>(&recv)) {
             Eigen::VectorXd out(v->size());
             for (Eigen::Index i = 0; i < v->size(); ++i)
@@ -676,7 +793,7 @@ private:
 
     /** Slow-path operator semantics live in the Evaluator; built on first use. */
     Evaluator& evaluator() {
-        if (!evaluator_) evaluator_ = std::make_unique<Evaluator>();
+        if (!evaluator_) evaluator_ = std::make_shared<Evaluator>();
         return *evaluator_;
     }
 
@@ -806,7 +923,8 @@ private:
             for (size_t i = 0; i < extraLocals; ++i)
                 stack_.emplace_back(std::in_place_type<int64_t>, 0);  // cheap placeholder, no refcount
 
-            frames_.push_back(CallFrame{chunk, chunk->code.data(), 0, bp, func});
+            frames_.push_back(CallFrame{chunk, chunk->code.data(), 0, bp, func,
+                                        iterStack_.size(), tryStack_.size(), usings_.size()});
         }
     }
 
@@ -831,7 +949,7 @@ private:
      * @return true if the exception was caught (ip updated, value on stack).
      */
     bool handleException(RhoValue exVal) {
-        if (tryStack_.empty()) {
+        if (!hasHandler()) {
             // No handler — propagate as C++ exception.
             throw UserException(exVal, {});
         }
@@ -843,6 +961,10 @@ private:
         while (frames_.size() > tf.frameDepth) {
             frames_.pop_back();
         }
+        // Loops left by the exception must not feed the ones around the handler
+        iterStack_.resize(tf.iterDepth);
+        closeUsings(tf.usingDepth);
+
         // Restore stack depth
         if (stack_.size() > tf.stackDepth) {
             stack_.resize(tf.stackDepth);
@@ -857,6 +979,30 @@ private:
     }
 
     
+    /** A try opened by the current execute(), not by one further out. */
+    bool hasHandler() const {
+        return !tryStack_.empty() && tryStack_.back().frameDepth > returnDepth_;
+    }
+
+    /** Closes `using` resources, innermost first, down to `depth` of them. */
+    void closeUsings(size_t depth) {
+        while (usings_.size() > depth) {
+            const RhoValue resource = std::move(usings_.back());
+            usings_.pop_back();
+            closeResource(resource);
+        }
+    }
+
+    // leaveFrame: `return` may jump out of `for` and `try` blocks
+
+    void leaveFrame() {
+        const CallFrame& frame = frames_.back();
+        if (iterStack_.size() > frame.iterDepth) iterStack_.resize(frame.iterDepth);
+        if (tryStack_.size() > frame.tryDepth) tryStack_.resize(frame.tryDepth);
+        closeUsings(frame.usingDepth);
+        frames_.pop_back();
+    }
+
     // splitDot — split "module.func" into {"module","func"}
     
 
@@ -925,9 +1071,11 @@ private:
             try {
                 return dispatch();
             } catch (UserException& e) {
-                if (!handleException(e.value())) throw;
-            } catch (RuntimeError& e) {
-                if (!handleException(RhoValue{std::string(e.what())})) throw;
+                if (!hasHandler()) throw;
+                handleException(e.value());
+            } catch (std::exception& e) {
+                if (!hasHandler()) throw;
+                handleException(RhoValue{std::string(e.what())});
             }
         }
     }
@@ -1269,7 +1417,7 @@ private:
 
                 case Opcode::RETURN: {
                     size_t prevBp = bp;
-                    frames_.pop_back();
+                    leaveFrame();
 
                     if (frames_.size() == returnDepth_) {
                         // Top-level return, or the end of a nested callValue().
@@ -1292,7 +1440,7 @@ private:
 
                 case Opcode::RETURN_NULL: {
                     size_t prevBp = bp;
-                    frames_.pop_back();
+                    leaveFrame();
 
                     if (frames_.size() == returnDepth_) {
                         if (prevBp > 0) stack_.resize(prevBp - 1);
@@ -1414,6 +1562,12 @@ private:
                     }
                     break;
                 }
+                case Opcode::INDEX_GET_VAR:
+                    indexGetVar(operand);
+                    break;
+                case Opcode::INDEX_SET_VAR:
+                    indexSetVar(operand);
+                    break;
                 case Opcode::INDEX_GET_2D: {
                     RhoValue idx2      = pop();
                     RhoValue idx1      = pop();
@@ -1484,6 +1638,8 @@ private:
                     tf.catchTarget = operand;
                     tf.stackDepth  = stack_.size();
                     tf.frameDepth  = frames_.size();
+                    tf.iterDepth   = iterStack_.size();
+                    tf.usingDepth  = usings_.size();
                     tryStack_.push_back(tf);
                     break;
                 }
@@ -1542,7 +1698,8 @@ private:
                     const std::string& member = chunk().names[static_cast<size_t>(operand)];
                     RhoValue& obj = stack_[objIdx];
                     if (member == "map" && argc == 1 &&
-                        (rhoHolds<Eigen::VectorXd>(obj) ||
+                        (std::holds_alternative<std::shared_ptr<RhoArray>>(obj) ||
+                         rhoHolds<Eigen::VectorXd>(obj) ||
                          rhoHolds<Eigen::MatrixXd>(obj))) {
                         RhoValue fn = pop();
                         RhoValue recv = pop();
@@ -1560,6 +1717,13 @@ private:
                     reload();
                     break;
                 }
+                case Opcode::USING_ENTER:
+                    usings_.push_back(pop());
+                    break;
+                case Opcode::USING_EXIT:
+                    closeUsings(usings_.size() - 1);
+                    break;
+
                 case Opcode::KW_NAMES: {
                     const auto* names = rhoGetIf<std::string>(&chunk().constants[static_cast<size_t>(operand)]);
                     if (!names) throw VMError("KW_NAMES: constant is not a string");

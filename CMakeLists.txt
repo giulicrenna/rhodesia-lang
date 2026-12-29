@@ -15,11 +15,17 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     message(STATUS "No CMAKE_BUILD_TYPE specified, defaulting to Release")
 endif()
 
+# OFF for binaries that run on other machines, such as the installer's
+option(RHODESIA_NATIVE "Optimize for the CPU of this machine" ON)
+
 # Compiler warnings
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        add_compile_options(-O3 -march=native)
+        add_compile_options(-O3)
+        if(RHODESIA_NATIVE)
+            add_compile_options(-march=native)
+        endif()
     endif()
 endif()
 
@@ -60,15 +66,56 @@ target_include_directories(rhodesia PRIVATE
 )
 
 # Link libraries
+find_package(Threads REQUIRED)
 target_link_libraries(rhodesia PRIVATE
     Eigen3::Eigen
+    Threads::Threads
 )
+
+option(RHODESIA_SIMD "Vectorized matrix operations" ON)
+if(NOT RHODESIA_SIMD)
+    target_compile_definitions(rhodesia PRIVATE EIGEN_DONT_ALIGN)
+elseif(MINGW)
+    # GCC does not keep the Win64 stack 32-byte aligned for AVX spills (GCC bug
+    # 54412), so the assembler has to emit unaligned moves.
+    target_compile_options(rhodesia PRIVATE -Wa,-muse-unaligned-vector-move)
+endif()
+
+# Eigen parallelizes large matrix products when OpenMP is enabled.
+option(RHODESIA_OPENMP "Multithreaded matrix products" ON)
+if(RHODESIA_OPENMP)
+    find_package(OpenMP)
+    if(OpenMP_CXX_FOUND AND MINGW)
+        # Static, because the Windows installer ships rhodesia.exe without DLLs.
+        # The imported target would link the libgomp import library instead.
+        target_compile_options(rhodesia PRIVATE -fopenmp)
+        target_link_options(rhodesia PRIVATE -fopenmp -static)
+    elseif(OpenMP_CXX_FOUND)
+        target_link_libraries(rhodesia PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+endif()
 
 # BSD sockets are part of glibc on Linux; no extra library needed.
 # On Windows (MSVC / MinGW / Strawberry) we link Winsock 2.
 if(WIN32)
     target_link_libraries(rhodesia PRIVATE ws2_32)
 endif()
+
+# ============================================================================
+# Tests: ctest --test-dir build
+# ============================================================================
+enable_testing()
+file(GLOB TEST_CASES ${PROJECT_SOURCE_DIR}/tests/*/*.rho)
+foreach(case ${TEST_CASES})
+    file(RELATIVE_PATH case_name ${PROJECT_SOURCE_DIR}/tests ${case})
+    foreach(backend vm evaluator)
+        add_test(NAME ${case_name}.${backend}
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:rhodesia> -DCASE=${case}
+                    -DBACKEND=${backend} -P ${PROJECT_SOURCE_DIR}/tests/run_case.cmake)
+        # The server test listens on a fixed port
+        set_tests_properties(${case_name}.${backend} PROPERTIES RESOURCE_LOCK port TIMEOUT 60)
+    endforeach()
+endforeach()
 
 # ============================================================================
 # Installation

@@ -65,7 +65,7 @@ void printUsage(const char* program) {
     std::cout << "Rhodesia Language Interpreter v0.1.3\n\n";
     std::cout << "Usage:\n";
     std::cout << "  " << program << "              Start REPL (interactive mode)\n";
-    std::cout << "  " << program << " <file.rho>   Execute a Rhodesia source file\n";
+    std::cout << "  " << program << " <file.rho> [args...]  Execute a source file (args: os.args())\n";
     std::cout << "  " << program << " -e \"code\"    Execute code from command line\n";
     std::cout << "  " << program << " --eval <file> Use the tree-walking evaluator (default: bytecode VM)\n";
     std::cout << "  " << program << " --eval -e \"code\" Same, for inline code\n";
@@ -102,10 +102,12 @@ int execute(const std::string& source, const std::string& baseDir = "",
         Lexer lexer(source);
         auto tokens = lexer.tokenize();
 
+        std::string dir = baseDir.empty() ? std::filesystem::current_path().string() : baseDir;
+        bindSourceDirectory(tokens, dir);
+
         Parser parser(std::move(tokens));
         auto program = parser.parse();
 
-        std::string dir = baseDir.empty() ? std::filesystem::current_path().string() : baseDir;
         RhoValue result;
         bool haveResult = true;
         if (useEval) {
@@ -256,11 +258,6 @@ int main(int argc, char* argv[]) {
     // Initialise the socket library (no-op on POSIX, WSAStartup on Windows).
     socket_init();
 
-    // force single-threaded Eigen. Multithreaded Eigen with
-    // expression templates has been observed to corrupt memory in
-    // back-to-back stats calls (skewness/kurtosis/zscore) on Windows.
-    Eigen::setNbThreads(1);
-
     int exitCode = 0;
     if (argc == 1) {
         // REPL mode
@@ -284,9 +281,13 @@ int main(int argc, char* argv[]) {
             }
             else if (std::string(argv[next]) == "-e") {
                 if (next + 1 >= argc) { printUsage(argv[0]); exitCode = 1; }
-                else exitCode = execute(argv[next + 1], "", true, useEval);
+                else {
+                    scriptArgs().assign(argv + next + 2, argv + argc);
+                    exitCode = execute(argv[next + 1], "", true, useEval);
+                }
             }
             else {
+                scriptArgs().assign(argv + next + 1, argv + argc);
                 try {
                     std::string source = readFile(argv[next]);
                     // `include` paths resolve relative to the executed file

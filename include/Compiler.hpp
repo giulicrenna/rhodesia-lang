@@ -22,6 +22,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace Rhodesia {
@@ -75,6 +76,10 @@ public:
         std::vector<int>            breakJumps;
         std::vector<int>            continueJumps;
         int                         loopStart   = -1;
+        int                         openTries   = 0;  ///< try blocks around the current statement
+        int                         loopTries   = 0;  ///< openTries when the innermost loop began
+        int                         openUsings  = 0;  ///< `using` blocks around the current statement
+        int                         loopUsings  = 0;  ///< openUsings when the innermost loop began
 
         explicit CompilerState(std::string chunkName, bool topLevel = false)
             : chunk(std::make_shared<Chunk>()), isTopLevel(topLevel)
@@ -407,6 +412,14 @@ public:
     }
 
     void visit(IndexAccessNode& node) override {
+        if (const auto* id = dynamic_cast<const IdentifierNode*>(node.target.get());
+            id && (node.indices.size() == 1 || node.indices.size() == 2)) {
+            bool emitted = tryInPlace(Opcode::INDEX_GET_VAR, id->name, node.indices.size(),
+                                      node.location, [&] {
+                for (auto& index : node.indices) index->accept(*this);
+            });
+            if (emitted) return;
+        }
         node.target->accept(*this);
         if (node.indices.size() == 1) {
             node.indices[0]->accept(*this);
@@ -521,6 +534,13 @@ public:
             // Simple variable assignment
             node.value->accept(*this);
             emitStore(node.name, /*typed=*/true);
+        } else if (node.indices.size() <= 2 &&
+                   tryInPlace(Opcode::INDEX_SET_VAR, node.name, node.indices.size(),
+                              node.location, [&] {
+                       for (auto& index : node.indices) index->accept(*this);
+                       node.value->accept(*this);
+                   })) {
+            return;
         } else if (node.indices.size() == 1) {
             // v[i] = value
             emitLoad(node.name);
@@ -669,6 +689,8 @@ public:
         std::vector<int> savedContinues = std::move(current_->continueJumps);
         current_->breakJumps.clear();
         current_->continueJumps.clear();
+        const int savedLoopTries = std::exchange(current_->loopTries, current_->openTries);
+        const int savedLoopUsings = std::exchange(current_->loopUsings, current_->openUsings);
 
         int loopStart = chunk().currentPos();
         current_->loopStart = loopStart;
@@ -701,6 +723,8 @@ public:
         current_->loopStart     = savedLoopStart;
         current_->breakJumps    = std::move(savedBreaks);
         current_->continueJumps = std::move(savedContinues);
+        current_->loopTries     = savedLoopTries;
+        current_->loopUsings    = savedLoopUsings;
     }
 
     void visit(ForLoopNode& node) override {
@@ -710,6 +734,8 @@ public:
         std::vector<int> savedContinues = std::move(current_->continueJumps);
         current_->breakJumps.clear();
         current_->continueJumps.clear();
+        const int savedLoopTries = std::exchange(current_->loopTries, current_->openTries);
+        const int savedLoopUsings = std::exchange(current_->loopUsings, current_->openUsings);
 
         // Compile iterable and create the iterator
         node.iterable->accept(*this);
@@ -759,14 +785,26 @@ public:
         current_->loopStart     = savedLoopStart;
         current_->breakJumps    = std::move(savedBreaks);
         current_->continueJumps = std::move(savedContinues);
+        current_->loopTries     = savedLoopTries;
+        current_->loopUsings    = savedLoopUsings;
+    }
+
+    /** break/continue jump past the end of every try and using inside the loop. */
+    void leaveLoopBlocks() {
+        for (int i = current_->loopUsings; i < current_->openUsings; ++i)
+            chunk().emit(Opcode::USING_EXIT);
+        for (int i = current_->loopTries; i < current_->openTries; ++i)
+            chunk().emit(Opcode::TEAR_DOWN_TRY);
     }
 
     void visit(BreakNode& /*node*/) override {
+        leaveLoopBlocks();
         int jumpIdx = chunk().emitJump(Opcode::JUMP);
         current_->breakJumps.push_back(jumpIdx);
     }
 
     void visit(ContinueNode& /*node*/) override {
+        leaveLoopBlocks();
         if (current_->loopStart >= 0) {
             // Jump directly to loop start if already known
             chunk().emit(Opcode::JUMP, current_->loopStart);
@@ -787,7 +825,9 @@ public:
         int setupTryIdx = chunk().emit(Opcode::SETUP_TRY, 0 /*placeholder*/);
 
         // Compile try body
+        ++current_->openTries;
         node.tryBody->accept(*this);
+        --current_->openTries;
 
         // Tear down the try frame if no exception
         chunk().emit(Opcode::TEAR_DOWN_TRY);
@@ -863,15 +903,15 @@ public:
             chunk().emit(Opcode::STORE_LOCAL, localIdx);
         }
 
-        // Compile body
-        node.body->accept(*this);
-
-        // Auto-close: load the resource and call io.close
+        // The VM keeps the resource, so reassigning the variable does not change what gets closed
         emitLoad(node.varName);
-        int closeNameIdx = chunk().addName("io.close");
-        chunk().emit(Opcode::CALL_MODULE, closeNameIdx);
-        chunk().emit(Opcode::NOP, 1); // argc = 1
-        chunk().emit(Opcode::POP);   // discard return value of close
+        chunk().emit(Opcode::USING_ENTER);
+
+        ++current_->openUsings;
+        node.body->accept(*this);
+        --current_->openUsings;
+
+        chunk().emit(Opcode::USING_EXIT);
     }
 
     void visit(IncludeNode& node) override {
@@ -1171,6 +1211,57 @@ private:
     
     // Emit load / store for a named variable (handles local/upvalue/global)
     
+
+    /**
+     * Compiles the operands and accesses the variable in place. The other path
+     * snapshots the variable before evaluating them, so it is kept when they can
+     * run user code that may reassign it. Returns false with nothing emitted.
+     */
+    template <class CompileOperands>
+    bool tryInPlace(Opcode op, const std::string& name, size_t dims, SourceLocation loc,
+                    CompileOperands&& compileOperands) {
+        const size_t mark = chunk().code.size();
+        const int label = chunk().labelPos;
+        compileOperands();
+
+        VarKind kind = VarKind::Local;
+        int index = resolveLocal(current_, name);
+        if (index == -1) {
+            kind = VarKind::Upvalue;
+            index = resolveUpvalue(current_, name);
+        }
+        if (index == -1) {
+            kind = VarKind::Global;
+            index = chunk().addName(name);
+        }
+
+        Chunk& c = chunk();
+        if (kind != VarKind::Local && callsUserCode(c, mark)) {
+            c.code.erase(c.code.begin() + mark, c.code.end());
+            c.locs.erase(c.locs.begin() + mark, c.locs.end());
+            c.labelPos = label;
+            return false;
+        }
+        c.curLoc = loc;
+        c.emit(op, (static_cast<int32_t>(kind) << 28) |
+                   (static_cast<int32_t>(dims) << 24) | index);
+        return true;
+    }
+
+    static bool callsUserCode(const Chunk& c, size_t from) {
+        for (size_t i = from; i < c.code.size(); ++i) {
+            const Opcode op = c.code[i].op;
+            if (op == Opcode::CALL || op == Opcode::CALL_GLOBAL || op == Opcode::CALL_METHOD)
+                return true;
+            if (op == Opcode::CALL_MODULE) {
+                const std::string& name = c.names[static_cast<size_t>(c.code[i].operand)];
+                if (name == "array.sort" || name == "array.map" ||
+                    name == "array.filter" || name == "array.reduce")
+                    return true;
+            }
+        }
+        return false;
+    }
 
     void emitLoad(const std::string& name) {
         int localIdx = resolveLocal(current_, name);

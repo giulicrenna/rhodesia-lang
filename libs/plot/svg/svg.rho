@@ -83,6 +83,40 @@ fun _panel_series(map: panel) -> arr {
     return mapping.get(panel, "series")
 }
 
+// Category names of the panel's bar series, empty when it has none.
+fun _panel_bar_labels(map: panel) -> arr {
+    arr: series = _panel_series(panel)
+    int: si = 0
+    while si < array.size(series) {
+        map: s = series[si]
+        if mapping.get(s, "kind") == "bar" {
+            return mapping.get(s, "labels")
+        }
+        si = si + 1
+    }
+    return array.empty()
+}
+
+// One centered label per bar; bar i sits at data x = i.
+fun _category_ticks(arr: labels, float64: xmin, float64: xrange, int: pw, float64: axis_y) -> str {
+    str: out = ""
+    int: i = 0
+    while i < array.size(labels) {
+        float64: px = _x_to_px(i, xmin, xrange, pw)
+        out = string.concat(out, "<text x=\"")
+        out = string.concat(out, _num_to_str(px))
+        out = string.concat(out, "\" y=\"")
+        out = string.concat(out, _num_to_str(axis_y + 18))
+        out = string.concat(out, "\" text-anchor=\"middle\" font-size=\"10\" font-family=\"sans-serif\" fill=\"")
+        out = string.concat(out, _FG_COLOR)
+        out = string.concat(out, "\">")
+        out = string.concat(out, labels[i])
+        out = string.concat(out, "</text>")
+        i = i + 1
+    }
+    return out
+}
+
 // Compute extent for a given panel.
 fun _panel_extent(map: panel) -> vec {
     arr: series = _panel_series(panel)
@@ -210,8 +244,8 @@ fun _panel_extent(map: panel) -> vec {
                         // so asymptote spikes (1/sin(x), exp blow-ups) don't
                         // crush the rest of the curve into a thin band. For
                         // errorbar we still want y±err, so we use _vmin/_vmax
-                        // there.
-                        if k == "errorbar" {
+                        // there, and for bars, which must never be clipped.
+                        if k == "errorbar" or k == "bar" {
                             aymin = _vmin(ys)
                             aymax = _vmax(ys)
                         } else {
@@ -296,7 +330,12 @@ fun _panel_resolve_range(map: panel) -> vec {
     if needs_zero == 1 {
         if ymin > 0.0 { ymin = 0.0 }
     }
-    if has_xl == 0 {
+    int: n_categories = array.size(_panel_bar_labels(panel))
+    if has_xl == 0 and n_categories > 0 {
+        // Half a slot on each side keeps the outer bars inside the axes.
+        xmin = -0.5
+        xmax = n_categories - 0.5
+    } else if has_xl == 0 {
         float64: pad = (xmax - xmin) * 0.05
         if pad == 0.0 { pad = 1.0 }
         xmin = xmin - pad
@@ -368,6 +407,8 @@ fun _render_panel(map: panel, int: cell_x, int: cell_y, int: cell_w, int: cell_h
         rm = 70
         tm = 50
         bm = 50
+    } else if legend == 1 {
+        rm = 90
     }
     int: pw = cell_w - lm - rm
     int: ph = cell_h - tm - bm
@@ -468,7 +509,12 @@ fun _render_panel(map: panel, int: cell_x, int: cell_y, int: cell_w, int: cell_h
                 out = string.concat(out, _axis_ticks(pw, ph, ymin, ymax, 1, ph - 0.0))
             }
         } else {
-            out = string.concat(out, _axis_ticks(pw, ph, xmin, xmax, 1, x_axis_y))
+            arr: categories = _panel_bar_labels(panel)
+            if array.size(categories) > 0 {
+                out = string.concat(out, _category_ticks(categories, xmin, xrange, pw, x_axis_y))
+            } else {
+                out = string.concat(out, _axis_ticks(pw, ph, xmin, xmax, 1, x_axis_y))
+            }
             out = string.concat(out, _axis_ticks(pw, ph, ymin, ymax, 0, y_axis_x))
         }
     }

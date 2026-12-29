@@ -1,6 +1,6 @@
 /**
  * @file NetworkModule.hpp
- * @brief Built-in `net` module: TCP sockets and HTTP/1.1 client.
+ * @brief Built-in `net` module: TCP/UDP sockets and HTTP/1.1 client and server.
  *
  * Designed to be #included inside namespace Rhodesia{} in Builtins.hpp,
  * after BuiltinFunc is defined and after all system headers are included.
@@ -15,6 +15,12 @@
  *   listen(port[,backlog])-> int   create a listening server socket
  *   accept(handle)        -> int   block until a client connects
  *   peer(handle)          -> record{host:str, port:int}
+ *   poll(handles[, secs]) -> arr   handles with data or a pending connection
+ *
+ * UDP API (net.xxx):
+ *   udp_socket([port])                  -> int
+ *   send_to(handle, host, port, data)   -> int
+ *   recv_from(handle, size)             -> record{data, host, port}
  *
  * HTTP API (net.xxx):
  *   http_get(url)                             -> record
@@ -22,6 +28,10 @@
  *   http_request(method, url[, body[, hdrs]]) -> record
  *
  * HTTP response record: {status:int, status_text:str, body:str, headers:map}
+ *
+ * HTTP server API (net.xxx):
+ *   http_read(handle)                          -> record
+ *   http_respond(handle, status, body[, hdrs]) -> bool
  *
  * Note: HTTPS is not supported (no TLS dependency).
  */
@@ -40,9 +50,89 @@ struct SocketHandle {
     std::string host;
     int         port      = 0;
     bool        connected = false;
+    bool        headRequest = false; ///< last http_read was a HEAD
     bool        listening = false;
     bool        is_open   = false;
+    bool        datagram  = false;
 };
+
+/** @brief Payload received from a UDP socket and the address it came from. */
+struct Datagram {
+    std::string data;
+    std::string host;
+    int         port = 0;
+};
+
+constexpr int64_t MAX_DATAGRAM_SIZE = 65535;
+
+/** @brief Write the whole buffer, retrying after partial sends. */
+inline bool sendAll(int fd, const std::string& data) {
+    size_t offset = 0;
+    while (offset < data.size()) {
+        auto sent = ::send(fd, data.data() + offset,
+                           static_cast<int>(data.size() - offset), SOCKET_SEND_FLAGS);
+        if (sent <= 0) return false;
+        offset += static_cast<size_t>(sent);
+    }
+    return true;
+}
+
+/** @brief Moment a network operation has to finish by; never when secs <= 0. */
+class Deadline {
+public:
+    explicit Deadline(double secs) : secs_(secs) {
+        if (secs > 0)
+            end_ = std::chrono::steady_clock::now()
+                 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                       std::chrono::duration<double>(secs));
+    }
+    /** @return Milliseconds left, as poll() expects them: -1 is unlimited. */
+    int remainingMs() const {
+        if (!end_) return -1;
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+            *end_ - std::chrono::steady_clock::now());
+        return left.count() > 0 ? static_cast<int>(left.count()) : 0;
+    }
+    bool expired() const { return remainingMs() == 0; }
+    double seconds() const { return secs_; }
+
+private:
+    double secs_;
+    std::optional<std::chrono::steady_clock::time_point> end_;
+};
+
+/** @brief False when nothing arrived before the deadline. */
+inline bool waitReadable(int fd, const Deadline& deadline) {
+    if (deadline.expired()) return false;
+    SocketPollFd pfd{};
+    pfd.fd     = fd;
+    pfd.events = POLLIN;
+    return socket_poll(&pfd, 1, deadline.remainingMs()) > 0;
+}
+
+/** @brief Connect, giving up after timeoutMs; negative waits as long as the system does. */
+inline bool connectWithTimeout(int fd, const struct addrinfo* address, int timeoutMs) {
+    if (timeoutMs < 0)
+        return ::connect(fd, address->ai_addr, address->ai_addrlen) == 0;
+
+    socket_set_nonblocking(fd);
+    bool connected = ::connect(fd, address->ai_addr, address->ai_addrlen) == 0;
+    if (!connected && LAST_SOCKET_ERROR() == SOCKET_CONNECT_PENDING) {
+        // Wait for writability (connection complete or error)
+        fd_set wfds, efds;
+        FD_ZERO(&wfds); FD_SET(fd, &wfds);
+        FD_ZERO(&efds); FD_SET(fd, &efds);
+        struct timeval tv{ timeoutMs / 1000, (timeoutMs % 1000) * 1000 };
+        if (::select(fd + 1, nullptr, &wfds, &efds, &tv) > 0) {
+            int err = 0;
+            socklen_t len = sizeof(err);
+            ::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+            connected = err == 0;
+        }
+    }
+    socket_set_blocking(fd);
+    return connected;
+}
 
 /**
  * @brief Singleton that owns all open socket file descriptors.
@@ -65,7 +155,8 @@ public:
     int64_t createSocket(const std::string& host, int port) {
         int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) return -1;
-        int64_t handle = nextHandle_++;
+        socket_disable_sigpipe(fd);
+        int64_t handle = nextResourceHandle();
         auto& sh = handles_[handle];
         sh.fd      = fd;
         sh.host    = host;
@@ -79,18 +170,7 @@ public:
      * @return true on success.
      */
     bool connectSocket(int64_t handle) {
-        auto it = handles_.find(handle);
-        if (it == handles_.end() || !it->second.is_open) return false;
-        auto& sh = it->second;
-        struct addrinfo hints{}, *res = nullptr;
-        hints.ai_family   = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        int rc = ::getaddrinfo(sh.host.c_str(), std::to_string(sh.port).c_str(), &hints, &res);
-        if (rc != 0 || !res) return false;
-        int conn = ::connect(sh.fd, res->ai_addr, res->ai_addrlen);
-        ::freeaddrinfo(res);
-        sh.connected = (conn == 0);
-        return sh.connected;
+        return connectSocketTimeout(handle, 0);
     }
 
     /**
@@ -100,7 +180,9 @@ public:
     int64_t sendData(int64_t handle, const std::string& data) {
         auto it = handles_.find(handle);
         if (it == handles_.end() || !it->second.connected) return -1;
-        ssize_t sent = ::send(it->second.fd, data.c_str(), data.size(), 0);
+        const int fd = it->second.fd;
+        concurrency::Unlocked unlocked;
+        ssize_t sent = ::send(fd, data.c_str(), data.size(), SOCKET_SEND_FLAGS);
         return static_cast<int64_t>(sent);
     }
 
@@ -112,7 +194,9 @@ public:
         auto it = handles_.find(handle);
         if (it == handles_.end() || !it->second.connected) return "";
         std::string buf(static_cast<size_t>(size), '\0');
-        ssize_t n = ::recv(it->second.fd, buf.data(), static_cast<size_t>(size), 0);
+        const int fd = it->second.fd;
+        concurrency::Unlocked unlocked;
+        ssize_t n = ::recv(fd, buf.data(), static_cast<size_t>(size), 0);
         if (n <= 0) return "";
         buf.resize(static_cast<size_t>(n));
         return buf;
@@ -128,7 +212,9 @@ public:
         std::string result;
         char tmp[4096];
         ssize_t n;
-        while ((n = ::recv(it->second.fd, tmp, sizeof(tmp), 0)) > 0)
+        const int fd = it->second.fd;
+        concurrency::Unlocked unlocked;
+        while ((n = ::recv(fd, tmp, sizeof(tmp), 0)) > 0)
             result.append(tmp, static_cast<size_t>(n));
         return result;
     }
@@ -165,7 +251,7 @@ public:
             close_socket(fd);
             return -1;
         }
-        int64_t handle = nextHandle_++;
+        int64_t handle = nextResourceHandle();
         auto& sh = handles_[handle];
         sh.fd        = fd;
         sh.port      = port;
@@ -183,10 +269,15 @@ public:
         if (it == handles_.end() || !it->second.listening) return -1;
         struct sockaddr_in clientAddr{};
         socklen_t len = sizeof(clientAddr);
-        int clientFd = ::accept(it->second.fd,
-                                reinterpret_cast<struct sockaddr*>(&clientAddr), &len);
+        const int serverFd = it->second.fd;
+        int clientFd;
+        {
+            concurrency::Unlocked unlocked;
+            clientFd = ::accept(serverFd, reinterpret_cast<struct sockaddr*>(&clientAddr), &len);
+        }
         if (clientFd < 0) return -1;
-        int64_t handle = nextHandle_++;
+        socket_disable_sigpipe(clientFd);
+        int64_t handle = nextResourceHandle();
         auto& sh = handles_[handle];
         sh.fd        = clientFd;
         sh.host      = std::string(::inet_ntoa(clientAddr.sin_addr));
@@ -204,48 +295,24 @@ public:
     bool connectSocketTimeout(int64_t handle, int timeout_secs) {
         auto it = handles_.find(handle);
         if (it == handles_.end() || !it->second.is_open) return false;
-        auto& sh = it->second;
-
-        struct addrinfo hints{}, *res = nullptr;
-        hints.ai_family   = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        int rc = ::getaddrinfo(sh.host.c_str(), std::to_string(sh.port).c_str(), &hints, &res);
-        if (rc != 0 || !res) return false;
-
-        // Switch to non-blocking
-        socket_set_nonblocking(sh.fd);
-
-        int conn = ::connect(sh.fd, res->ai_addr, res->ai_addrlen);
-        ::freeaddrinfo(res);
-
-        if (conn == 0) {
-            socket_set_blocking(sh.fd);
-            sh.connected = true;
-            return true;
+        // Copies: other threads may change the table while the lock is released
+        const int fd = it->second.fd;
+        const std::string host = it->second.host;
+        const std::string port = std::to_string(it->second.port);
+        bool connected = false;
+        {
+            concurrency::Unlocked unlocked;
+            struct addrinfo hints{}, *res = nullptr;
+            hints.ai_family   = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            if (::getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res) return false;
+            connected = connectWithTimeout(fd, res, timeout_secs > 0 ? timeout_secs * 1000 : -1);
+            ::freeaddrinfo(res);
         }
-
-        if (LAST_SOCKET_ERROR() != EINPROGRESS) {
-            socket_set_blocking(sh.fd);
-            return false;
-        }
-
-        // Wait for writability (connection complete or error)
-        fd_set wfds, efds;
-        FD_ZERO(&wfds); FD_SET(sh.fd, &wfds);
-        FD_ZERO(&efds); FD_SET(sh.fd, &efds);
-        struct timeval tv{ timeout_secs, 0 };
-
-        int sel = ::select(sh.fd + 1, nullptr, &wfds, &efds, &tv);
-        socket_set_blocking(sh.fd); // Restore blocking
-
-        if (sel <= 0) return false; // Timeout (0) or select error (-1)
-
-        int err = 0;
-        socklen_t len = sizeof(err);
-        ::getsockopt(sh.fd, SOL_SOCKET, SO_ERROR,
-                     reinterpret_cast<char*>(&err), &len);
-        sh.connected = (err == 0);
-        return sh.connected;
+        it = handles_.find(handle);
+        if (it == handles_.end()) return false;
+        it->second.connected = connected;
+        return connected;
     }
 
     /**
@@ -255,12 +322,110 @@ public:
     bool setSocketTimeout(int64_t handle, int secs) {
         auto it = handles_.find(handle);
         if (it == handles_.end()) return false;
-        struct timeval tv{ secs, 0 };
-        ::setsockopt(it->second.fd, SOL_SOCKET, SO_RCVTIMEO,
-                     reinterpret_cast<const char*>(&tv), sizeof(tv));
-        ::setsockopt(it->second.fd, SOL_SOCKET, SO_SNDTIMEO,
-                     reinterpret_cast<const char*>(&tv), sizeof(tv));
+        socket_set_io_timeout(it->second.fd, secs);
         return true;
+    }
+
+    /**
+     * @brief Create a UDP socket bound to @p port (0 picks an ephemeral port).
+     * @return Handle on success, -1 on failure.
+     */
+    int64_t createUdpSocket(int port) {
+        int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return -1;
+        struct sockaddr_in addr{};
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = INADDR_ANY;
+        addr.sin_port        = htons(static_cast<uint16_t>(port));
+        if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+            close_socket(fd);
+            return -1;
+        }
+        int64_t handle = nextResourceHandle();
+        auto& sh = handles_[handle];
+        sh.fd       = fd;
+        sh.port     = port;
+        sh.is_open  = true;
+        sh.datagram = true;
+        return handle;
+    }
+
+    /** @return Bytes sent, or -1 on a bad handle, unresolved host or send error. */
+    int64_t sendTo(int64_t handle, const std::string& host, int port,
+                   const std::string& data) {
+        auto it = handles_.find(handle);
+        if (it == handles_.end() || !it->second.datagram) return -1;
+        struct addrinfo hints{}, *res = nullptr;
+        hints.ai_family   = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (::getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res)
+            return -1;
+        auto sent = ::sendto(it->second.fd, data.data(), static_cast<int>(data.size()),
+                             SOCKET_SEND_FLAGS, res->ai_addr,
+                             static_cast<socklen_t>(res->ai_addrlen));
+        ::freeaddrinfo(res);
+        return static_cast<int64_t>(sent);
+    }
+
+    /**
+     * @brief Receive one datagram, truncated to @p size bytes.
+     * @return Empty host when nothing was received (timeout or error).
+     */
+    Datagram recvFrom(int64_t handle, int64_t size) {
+        Datagram result;
+        auto it = handles_.find(handle);
+        if (it == handles_.end() || !it->second.datagram) return result;
+        std::string buf(static_cast<size_t>(size), '\0');
+        struct sockaddr_in from{};
+        socklen_t len = sizeof(from);
+        const int fd = it->second.fd;
+        int error = 0;
+        decltype(::recvfrom(fd, buf.data(), 0, 0, nullptr, nullptr)) n;
+        {
+            concurrency::Unlocked unlocked;
+            n = ::recvfrom(fd, buf.data(), static_cast<int>(size), 0,
+                           reinterpret_cast<struct sockaddr*>(&from), &len);
+            if (n < 0) error = LAST_SOCKET_ERROR();
+        }
+        if (n < 0) {
+            if (error != SOCKET_DATAGRAM_TOO_BIG) return result;
+            n = static_cast<decltype(n)>(size);
+        }
+        buf.resize(static_cast<size_t>(n));
+        result.data = std::move(buf);
+        result.host = ::inet_ntoa(from.sin_addr);
+        result.port = ntohs(from.sin_port);
+        return result;
+    }
+
+    /**
+     * @brief Wait until any of the given sockets is readable.
+     * @param timeout_ms  Maximum wait; negative blocks indefinitely.
+     * @return Ready handles in the order given. Throws on an unknown handle.
+     */
+    std::vector<int64_t> pollSockets(const std::vector<int64_t>& handles, int timeout_ms) {
+        std::vector<SocketPollFd> fds;
+        fds.reserve(handles.size());
+        for (int64_t handle : handles) {
+            auto it = handles_.find(handle);
+            if (it == handles_.end())
+                throw std::runtime_error("invalid socket handle " + std::to_string(handle));
+            SocketPollFd pfd{};
+            pfd.fd     = it->second.fd;
+            pfd.events = POLLIN;
+            fds.push_back(pfd);
+        }
+        int polled;
+        {
+            concurrency::Unlocked unlocked;
+            polled = socket_poll(fds.data(), static_cast<unsigned long>(fds.size()), timeout_ms);
+        }
+        if (polled < 0) throw std::runtime_error("poll failed");
+        std::vector<int64_t> ready;
+        for (size_t i = 0; i < fds.size(); ++i)
+            if (fds[i].revents & (POLLIN | POLLHUP | POLLERR))
+                ready.push_back(handles[i]);
+        return ready;
     }
 
     /** @return Pointer to the SocketHandle for the given handle, or nullptr. */
@@ -271,9 +436,15 @@ public:
 
 private:
     std::unordered_map<int64_t, SocketHandle> handles_;
-    int64_t nextHandle_ = 1;
     SocketManager() = default;
 };
+
+/** Closes what a `using` block holds; values that are not open handles are ignored. */
+inline void closeResource(const RhoValue& resource) {
+    const auto* handle = std::get_if<int64_t>(&resource);
+    if (handle && !SocketManager::instance().closeSocket(*handle))
+        FileHandleManager::instance().closeFile(*handle);
+}
 
 /**
  * @brief Parsed components of an HTTP URL.
@@ -336,6 +507,27 @@ struct HttpResponse {
     std::string                        body;
 };
 
+/** @brief Lowercase copy, used for case-insensitive header names. */
+inline std::string toLowerAscii(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+/** @brief Read the remaining "Name: value" lines into a map with lowercase keys. */
+inline void parseHeaderLines(std::istringstream& stream,
+                             std::map<std::string, std::string>& headers) {
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        auto sep = line.find(':');
+        if (sep == std::string::npos) continue;
+        std::string val = line.substr(sep + 1);
+        auto trim = val.find_first_not_of(' ');
+        if (trim != std::string::npos) val = val.substr(trim);
+        headers[toLowerAscii(line.substr(0, sep))] = val;
+    }
+}
+
 /**
  * @brief Perform a raw HTTP/1.1 request and return the parsed response.
  *
@@ -347,13 +539,16 @@ struct HttpResponse {
  * @param url           Target URL (http:// only)
  * @param body          Optional request body
  * @param extra_headers Additional headers to include in the request
+ * @param timeout_secs  Limit for the whole exchange; 0 = none
  */
 inline HttpResponse performHttpRequest(
     const std::string& method,
     const std::string& url,
     const std::string& body = "",
-    const std::map<std::string, std::string>& extra_headers = {})
+    const std::map<std::string, std::string>& extra_headers = {},
+    double timeout_secs = 0)
 {
+    const Deadline deadline(timeout_secs);
     auto parsed = parseUrl(url);
     if (parsed.scheme == "https")
         throw std::runtime_error("HTTPS not supported (no TLS). Use HTTP.");
@@ -369,13 +564,22 @@ inline HttpResponse performHttpRequest(
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) { ::freeaddrinfo(res); throw std::runtime_error("socket() failed"); }
 
-    if (::connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
-        ::freeaddrinfo(res);
-        close_socket(fd);
-        throw std::runtime_error("connect() failed: " + parsed.host
-                                 + ":" + std::to_string(parsed.port));
-    }
+    const std::string target = parsed.host + ":" + std::to_string(parsed.port);
+    auto timedOut = [&]() {
+        std::ostringstream message;
+        message << "timeout after " << deadline.seconds() << " s: " << target;
+        return std::runtime_error(message.str());
+    };
+
+    const bool connected = connectWithTimeout(fd, res, deadline.remainingMs());
     ::freeaddrinfo(res);
+    if (!connected) {
+        close_socket(fd);
+        if (deadline.expired()) throw timedOut();
+        throw std::runtime_error("connect() failed: " + target);
+    }
+    if (timeout_secs > 0)
+        socket_set_io_timeout(fd, static_cast<int>(std::ceil(timeout_secs)));
 
     std::ostringstream req;
     req << method << " " << parsed.path << " HTTP/1.1\r\n"
@@ -393,13 +597,19 @@ inline HttpResponse performHttpRequest(
     if (!body.empty()) req << body;
 
     std::string reqStr = req.str();
-    ::send(fd, reqStr.c_str(), reqStr.size(), 0);
+    sendAll(fd, reqStr);
 
     std::string raw;
     char tmp[4096];
-    ssize_t n;
-    while ((n = ::recv(fd, tmp, sizeof(tmp), 0)) > 0)
+    while (true) {
+        if (!waitReadable(fd, deadline)) {
+            close_socket(fd);
+            throw timedOut();
+        }
+        const auto n = ::recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) break;
         raw.append(tmp, static_cast<size_t>(n));
+    }
     close_socket(fd);
 
     HttpResponse resp;
@@ -424,18 +634,7 @@ inline HttpResponse performHttpRequest(
         }
     }
 
-    std::string line;
-    while (std::getline(hstream, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        auto sep = line.find(':');
-        if (sep == std::string::npos) continue;
-        std::string key = line.substr(0, sep);
-        for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        std::string val = line.substr(sep + 1);
-        auto trim = val.find_first_not_of(' ');
-        if (trim != std::string::npos) val = val.substr(trim);
-        resp.headers[key] = val;
-    }
+    parseHeaderLines(hstream, resp.headers);
 
     // Decode chunked transfer encoding if present
     auto cit = resp.headers.find("transfer-encoding");
@@ -459,6 +658,190 @@ inline HttpResponse performHttpRequest(
     }
 
     return resp;
+}
+
+constexpr size_t MAX_REQUEST_HEADER_SIZE = 64 * 1024;
+constexpr size_t MAX_REQUEST_BODY_SIZE   = 16 * 1024 * 1024;
+
+/** @brief Request read from a client. `error` is empty when it is complete. */
+struct HttpRequest {
+    std::string                        method;
+    std::string                        path;
+    std::string                        query;
+    std::string                        version;
+    std::map<std::string, std::string> headers;  ///< keys are lowercased
+    std::string                        body;
+    std::string                        error;
+};
+
+/** @brief Append the next chunk from the socket; false on EOF, timeout or error. */
+inline bool recvMore(int fd, std::string& buffer, const Deadline& deadline) {
+    if (!waitReadable(fd, deadline)) return false;
+    char tmp[4096];
+    auto n = ::recv(fd, tmp, sizeof(tmp), 0);
+    if (n <= 0) return false;
+    buffer.append(tmp, static_cast<size_t>(n));
+    return true;
+}
+
+/**
+ * @brief Read one HTTP/1.1 request from a connected socket.
+ *
+ * The body is delimited by Content-Length; chunked requests are rejected.
+ * timeout_secs limits the whole request, so a slow client cannot hold the
+ * connection by sending one byte at a time. 0 = no limit.
+ */
+inline HttpRequest readHttpRequest(int fd, double timeout_secs = 0) {
+    const Deadline deadline(timeout_secs);
+    auto fail = [](const std::string& reason) {
+        HttpRequest failed;
+        failed.error = reason;
+        return failed;
+    };
+
+    std::string raw;
+    size_t headerEnd;
+    while ((headerEnd = raw.find("\r\n\r\n")) == std::string::npos) {
+        if (raw.size() > MAX_REQUEST_HEADER_SIZE) return fail("headers too large");
+        if (!recvMore(fd, raw, deadline))
+            return fail(raw.empty() ? "empty request" : "connection closed or timed out");
+    }
+    if (headerEnd > MAX_REQUEST_HEADER_SIZE) return fail("headers too large");
+
+    std::istringstream hstream(raw.substr(0, headerEnd));
+    std::string requestLine;
+    std::getline(hstream, requestLine);
+
+    HttpRequest req;
+    std::string target;
+    std::istringstream parts(requestLine);
+    if (!(parts >> req.method >> target >> req.version) || req.version.rfind("HTTP/", 0) != 0)
+        return fail("malformed request line");
+
+    auto querySep = target.find('?');
+    req.path = target.substr(0, querySep);
+    if (querySep != std::string::npos) req.query = target.substr(querySep + 1);
+
+    parseHeaderLines(hstream, req.headers);
+    if (req.headers.count("transfer-encoding")) return fail("chunked requests are not supported");
+
+    size_t length = 0;
+    auto lengthIt = req.headers.find("content-length");
+    if (lengthIt != req.headers.end()) {
+        const std::string& value = lengthIt->second;
+        if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+            return fail("invalid Content-Length");
+        for (char digit : value) {
+            length = length * 10 + static_cast<size_t>(digit - '0');
+            if (length > MAX_REQUEST_BODY_SIZE) return fail("body too large");
+        }
+    }
+
+    req.body = raw.substr(headerEnd + 4);
+    auto expect = req.headers.find("expect");
+    if (expect != req.headers.end() && req.body.size() < length &&
+        toLowerAscii(expect->second) == "100-continue")
+        sendAll(fd, "HTTP/1.1 100 Continue\r\n\r\n");
+    while (req.body.size() < length)
+        if (!recvMore(fd, req.body, deadline)) return fail("connection closed or timed out");
+    req.body.resize(length);
+    return req;
+}
+
+/** @brief Reason phrase for the common status codes, empty otherwise. */
+inline std::string httpReasonPhrase(int status) {
+    static const std::map<int, std::string> phrases = {
+        {200, "OK"}, {201, "Created"}, {202, "Accepted"}, {204, "No Content"},
+        {301, "Moved Permanently"}, {302, "Found"}, {304, "Not Modified"},
+        {307, "Temporary Redirect"}, {308, "Permanent Redirect"},
+        {400, "Bad Request"}, {401, "Unauthorized"}, {403, "Forbidden"},
+        {404, "Not Found"}, {405, "Method Not Allowed"}, {409, "Conflict"},
+        {413, "Content Too Large"}, {422, "Unprocessable Content"},
+        {429, "Too Many Requests"}, {500, "Internal Server Error"},
+        {501, "Not Implemented"}, {502, "Bad Gateway"}, {503, "Service Unavailable"}
+    };
+    auto it = phrases.find(status);
+    return it == phrases.end() ? "" : it->second;
+}
+
+/**
+ * @brief Serialize a response. Content-Length and Connection are always set here.
+ * @throws std::runtime_error if a header contains CR or LF.
+ */
+inline std::string buildHttpResponse(int status, const std::string& body,
+                                     const std::map<std::string, std::string>& headers,
+                                     bool omitBody = false) {
+    std::ostringstream out;
+    out << "HTTP/1.1 " << status << " " << httpReasonPhrase(status) << "\r\n";
+    bool hasContentType = false;
+    for (const auto& [name, value] : headers) {
+        if (name.find_first_of("\r\n:") != std::string::npos ||
+            value.find_first_of("\r\n") != std::string::npos)
+            throw std::runtime_error("invalid header: " + name);
+        const std::string key = toLowerAscii(name);
+        if (key == "content-length" || key == "connection") continue;
+        hasContentType = hasContentType || key == "content-type";
+        out << name << ": " << value << "\r\n";
+    }
+    if (!hasContentType) out << "Content-Type: text/plain; charset=utf-8\r\n";
+    out << "Content-Length: " << body.size() << "\r\n"
+        << "Connection: close\r\n\r\n";
+    if (!omitBody) out << body;
+    return out.str();
+}
+
+/** @brief Copy the string entries of a Rhodesia map into HTTP headers. */
+inline std::map<std::string, std::string> toHeaderMap(const RhoMap& source) {
+    std::map<std::string, std::string> headers;
+    for (auto it = source.begin(); it != source.end(); ++it) {
+        if (const auto* value = rhoGetIf<std::string>(&it->second))
+            headers[it->first] = *value;
+    }
+    return headers;
+}
+
+/** @brief Percent-decode; `plusAsSpace` applies the query string convention. */
+inline std::string urlDecode(const std::string& text, bool plusAsSpace) {
+    auto hexValue = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '%' && i + 2 < text.size()) {
+            int high = hexValue(text[i + 1]);
+            int low  = hexValue(text[i + 2]);
+            if (high >= 0 && low >= 0) {
+                out += static_cast<char>(high * 16 + low);
+                i += 2;
+                continue;
+            }
+        }
+        out += (plusAsSpace && text[i] == '+') ? ' ' : text[i];
+    }
+    return out;
+}
+
+/** @brief Percent-encode everything outside the RFC 3986 unreserved set. */
+inline std::string urlEncode(const std::string& text) {
+    static const char* digits = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size());
+    for (unsigned char c : text) {
+        bool unreserved = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
+        if (unreserved) {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += digits[c >> 4];
+            out += digits[c & 0x0F];
+        }
+    }
+    return out;
 }
 
 /**
@@ -646,7 +1029,12 @@ inline void registerNetworkModule(
         const auto* url = rhoGetIf<std::string>(&args[0]);
         if (!url) throw TypeError("net.http_get: url must be a string", loc);
         try {
-            return makeRespRecord(performHttpRequest("GET", *url));
+            HttpResponse response;
+            {
+                concurrency::Unlocked unlocked;
+                response = performHttpRequest("GET", *url);
+            }
+            return makeRespRecord(response);
         } catch (const std::exception& e) {
             throw RuntimeError(std::string("net.http_get: ") + e.what(), loc);
         }
@@ -671,22 +1059,28 @@ inline void registerNetworkModule(
             body = *b;
         }
         try {
-            return makeRespRecord(performHttpRequest("POST", *url, body,
-                {{"Content-Type", "application/x-www-form-urlencoded"}}));
+            HttpResponse response;
+            {
+                concurrency::Unlocked unlocked;
+                response = performHttpRequest("POST", *url, body,
+                    {{"Content-Type", "application/x-www-form-urlencoded"}});
+            }
+            return makeRespRecord(response);
         } catch (const std::exception& e) {
             throw RuntimeError(std::string("net.http_post: ") + e.what(), loc);
         }
     };
 
     /**
-     * net.http_request(method: str, url: str [, body: str [, headers: map]]) -> record
+     * net.http_request(method: str, url: str [, body: str [, headers: map [, timeout]]]) -> record
      * Generic HTTP request for any verb (GET, POST, PUT, DELETE, PATCH, ...).
      * headers must be a map{str -> str} of additional request headers.
+     * timeout limits the whole exchange, in seconds; 0 or omitted = no limit.
      * Response record fields: status, status_text, body, headers.
      */
     net["http_request"] = [makeRespRecord](const std::vector<RhoValue>& args,
                                             SourceLocation loc) -> RhoValue {
-        if (args.size() < 2 || args.size() > 4)
+        if (args.size() < 2 || args.size() > 5)
             throw ArgumentError::wrongCount("net.http_request", 2, args.size(), loc);
         const auto* method = rhoGetIf<std::string>(&args[0]);
         const auto* url    = rhoGetIf<std::string>(&args[1]);
@@ -701,19 +1095,208 @@ inline void registerNetworkModule(
         }
 
         std::map<std::string, std::string> extra;
-        if (args.size() == 4) {
+        if (args.size() >= 4) {
             const auto* hmap = std::get_if<std::shared_ptr<RhoMap>>(&args[3]);
             if (!hmap) throw TypeError("net.http_request: headers must be a map", loc);
-            for (auto it = (*hmap)->begin(); it != (*hmap)->end(); ++it) {
-                if (const auto* vs = rhoGetIf<std::string>(&it->second))
-                    extra[it->first] = *vs;
+            extra = toHeaderMap(**hmap);
+        }
+        const double timeout = args.size() == 5 ? toDouble(args[4]) : 0;
+
+        try {
+            HttpResponse response;
+            {
+                concurrency::Unlocked unlocked;
+                response = performHttpRequest(*method, *url, body, extra, timeout);
             }
+            return makeRespRecord(response);
+        } catch (const std::exception& e) {
+            throw RuntimeError(std::string("net.http_request: ") + e.what(), loc);
+        }
+    };
+
+    /**
+     * net.poll(handles: arr | vec [, timeout: float]) -> arr
+     * Wait until a socket has data, a pending connection or was closed by the
+     * peer.  timeout is in seconds; omitted or negative blocks indefinitely.
+     * Returns the ready handles, empty on timeout.
+     */
+    net["poll"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.empty() || args.size() > 2)
+            throw ArgumentError::wrongCount("net.poll", 1, args.size(), loc);
+
+        std::vector<int64_t> handles;
+        if (const auto* arr = std::get_if<std::shared_ptr<RhoArray>>(&args[0])) {
+            for (size_t i = 0; i < (*arr)->size(); ++i)
+                handles.push_back(toInt((*arr)->get(i)));
+        } else if (const auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0])) {
+            for (Eigen::Index i = 0; i < vec->size(); ++i)
+                handles.push_back(static_cast<int64_t>((*vec)[i]));
+        } else {
+            throw TypeError("net.poll: handles must be an arr or vec", loc);
+        }
+        if (handles.empty())
+            throw RuntimeError("net.poll: no handles to wait on", loc);
+
+        int timeoutMs = -1;
+        if (args.size() == 2) {
+            double secs = toDouble(args[1]);
+            if (secs >= 0) timeoutMs = static_cast<int>(secs * 1000);
         }
 
         try {
-            return makeRespRecord(performHttpRequest(*method, *url, body, extra));
+            auto ready = std::make_shared<RhoArray>();
+            for (int64_t handle : SocketManager::instance().pollSockets(handles, timeoutMs))
+                ready->push(handle);
+            return ready;
         } catch (const std::exception& e) {
-            throw RuntimeError(std::string("net.http_request: ") + e.what(), loc);
+            throw RuntimeError(std::string("net.poll: ") + e.what(), loc);
+        }
+    };
+
+    /**
+     * net.udp_socket([port: int]) -> int
+     * Create a UDP socket. With a port it listens there; without one the
+     * system picks an ephemeral port.
+     */
+    net["udp_socket"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.size() > 1)
+            throw ArgumentError::wrongCount("net.udp_socket", 1, args.size(), loc);
+        int port = args.empty() ? 0 : static_cast<int>(toInt(args[0]));
+        int64_t h = SocketManager::instance().createUdpSocket(port);
+        if (h < 0)
+            throw RuntimeError("net.udp_socket: could not bind port " + std::to_string(port), loc);
+        return h;
+    };
+
+    /**
+     * net.send_to(handle: int, host: str, port: int, data: str) -> int
+     * Send one datagram. Returns the bytes sent, or -1 on error.
+     */
+    net["send_to"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.size() != 4)
+            throw ArgumentError::wrongCount("net.send_to", 4, args.size(), loc);
+        const auto* host = rhoGetIf<std::string>(&args[1]);
+        const auto* data = rhoGetIf<std::string>(&args[3]);
+        if (!host) throw TypeError("net.send_to: host must be a string", loc);
+        if (!data) throw TypeError("net.send_to: data must be a string", loc);
+        return SocketManager::instance().sendTo(
+            toInt(args[0]), *host, static_cast<int>(toInt(args[2])), *data);
+    };
+
+    /**
+     * net.recv_from(handle: int, size: int) -> record{data, host, port}
+     * Receive one datagram, truncated to size bytes. host is empty when the
+     * call timed out or failed.
+     */
+    net["recv_from"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.size() != 2)
+            throw ArgumentError::wrongCount("net.recv_from", 2, args.size(), loc);
+        int64_t size = toInt(args[1]);
+        if (size < 1 || size > MAX_DATAGRAM_SIZE)
+            throw RuntimeError("net.recv_from: size must be between 1 and "
+                               + std::to_string(MAX_DATAGRAM_SIZE), loc);
+        Datagram datagram = SocketManager::instance().recvFrom(toInt(args[0]), size);
+        auto rec = std::make_shared<RhoRecord>();
+        rec->setField("data", datagram.data);
+        rec->setField("host", datagram.host);
+        rec->setField("port", int64_t(datagram.port));
+        return rec;
+    };
+
+    /**
+     * net.url_decode(text: str [, plus_as_space: bool]) -> str
+     * plus_as_space defaults to true, as in query strings.
+     */
+    net["url_decode"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.empty() || args.size() > 2)
+            throw ArgumentError::wrongCount("net.url_decode", 1, args.size(), loc);
+        const auto* text = rhoGetIf<std::string>(&args[0]);
+        if (!text) throw TypeError("net.url_decode: text must be a string", loc);
+        bool plusAsSpace = true;
+        if (args.size() == 2) {
+            const auto* flag = std::get_if<bool>(&args[1]);
+            if (!flag) throw TypeError("net.url_decode: plus_as_space must be a bool", loc);
+            plusAsSpace = *flag;
+        }
+        return urlDecode(*text, plusAsSpace);
+    };
+
+    /** net.url_encode(text: str) -> str */
+    net["url_encode"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.size() != 1)
+            throw ArgumentError::wrongCount("net.url_encode", 1, args.size(), loc);
+        const auto* text = rhoGetIf<std::string>(&args[0]);
+        if (!text) throw TypeError("net.url_encode: text must be a string", loc);
+        return urlEncode(*text);
+    };
+
+    /**
+     * net.http_read(handle: int [, timeout]) -> record
+     * Read one request from a client accepted with net.accept().
+     * timeout limits the whole request, in seconds; 0 or omitted = no limit.
+     * Fields: method, path, query, version, headers, body, error.
+     * On failure error describes the reason and method is empty.
+     */
+    net["http_read"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.empty() || args.size() > 2)
+            throw ArgumentError::wrongCount("net.http_read", 1, args.size(), loc);
+        SocketHandle* sh = SocketManager::instance().getHandle(toInt(args[0]));
+        if (!sh || !sh->connected)
+            throw RuntimeError("net.http_read: handle is not a connected socket", loc);
+        const int fd = sh->fd;
+        const double timeout = args.size() == 2 ? toDouble(args[1]) : 0;
+        HttpRequest req;
+        {
+            concurrency::Unlocked unlocked;
+            req = readHttpRequest(fd, timeout);
+        }
+        if ((sh = SocketManager::instance().getHandle(toInt(args[0]))))
+            sh->headRequest = req.method == "HEAD";
+        auto rec = std::make_shared<RhoRecord>();
+        rec->setField("method",  req.method);
+        rec->setField("path",    req.path);
+        rec->setField("query",   req.query);
+        rec->setField("version", req.version);
+        rec->setField("body",    req.body);
+        rec->setField("error",   req.error);
+        auto hmap = std::make_shared<RhoMap>();
+        for (const auto& [k, v] : req.headers) hmap->set(k, v);
+        rec->setField("headers", RhoValue(hmap));
+        return rec;
+    };
+
+    /**
+     * net.http_respond(handle: int, status: int, body: str [, headers: map]) -> bool
+     * Send a complete response. The connection still has to be closed with
+     * net.close(). Returns false if the client is gone.
+     */
+    net["http_respond"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
+        if (args.size() < 3 || args.size() > 4)
+            throw ArgumentError::wrongCount("net.http_respond", 3, args.size(), loc);
+        SocketHandle* sh = SocketManager::instance().getHandle(toInt(args[0]));
+        if (!sh || !sh->connected)
+            throw RuntimeError("net.http_respond: handle is not a connected socket", loc);
+        int64_t status = toInt(args[1]);
+        if (status < 100 || status > 599)
+            throw RuntimeError("net.http_respond: invalid status " + std::to_string(status), loc);
+        const auto* body = rhoGetIf<std::string>(&args[2]);
+        if (!body) throw TypeError("net.http_respond: body must be a string", loc);
+
+        std::map<std::string, std::string> headers;
+        if (args.size() == 4) {
+            const auto* hmap = std::get_if<std::shared_ptr<RhoMap>>(&args[3]);
+            if (!hmap) throw TypeError("net.http_respond: headers must be a map", loc);
+            headers = toHeaderMap(**hmap);
+        }
+
+        try {
+            const std::string response = buildHttpResponse(static_cast<int>(status), *body,
+                                                           headers, sh->headRequest);
+            const int fd = sh->fd;
+            concurrency::Unlocked unlocked;
+            return sendAll(fd, response);
+        } catch (const std::exception& e) {
+            throw RuntimeError(std::string("net.http_respond: ") + e.what(), loc);
         }
     };
 }

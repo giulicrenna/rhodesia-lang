@@ -9,15 +9,9 @@
 #ifndef RHODESIA_RHOVALUE_HPP
 #define RHODESIA_RHOVALUE_HPP
 
-// Eigen's SIMD alignment is unsafe when Eigen::VectorXd lives
-// inside std::variant<RhoValue> — std::variant is not aware of Eigen's
-// 16-byte alignment requirement, so allocations (especially on the stack)
-// can be misaligned, producing intermittent segfaults in back-to-back
-// stats calls. Disabling vectorisation costs a little perf but removes
-// the UB. Define BEFORE any Eigen include.
-#ifndef EIGEN_DONT_ALIGN
-  #define EIGEN_DONT_ALIGN
-#endif
+// vec and mat live on the heap behind Box, so std::variant imposes no alignment
+// on them and Eigen can vectorize. Only fixed-size stack alignment is disabled.
+// Build with -DRHODESIA_SIMD=OFF to turn vectorization off altogether.
 #ifndef EIGEN_DONT_ALIGN_STATICALLY
   #define EIGEN_DONT_ALIGN_STATICALLY
 #endif
