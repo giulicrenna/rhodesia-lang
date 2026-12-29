@@ -3,6 +3,10 @@
 __pycache__/
 src/tempCodeRunnerFile.py
 
+# Local scratch files and crate build artifacts
+temp/
+crates/
+
 # Build outputs
 build/
 rhodesia
