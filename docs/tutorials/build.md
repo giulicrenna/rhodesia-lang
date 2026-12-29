@@ -49,6 +49,9 @@ cmake --build build -j
 
 Pass `-DCMAKE_BUILD_TYPE=<type>` to override.
 
+`-DRHODESIA_NATIVE=OFF` drops `-march=native`, for binaries that run on other
+machines.
+
 ## Run Modes
 
 The interpreter has two execution engines:

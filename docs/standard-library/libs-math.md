@@ -49,7 +49,6 @@ etc.
 libs/
   math/
     info.json
-    index.rho
     core/
       core.rho
       trigonometry.rho

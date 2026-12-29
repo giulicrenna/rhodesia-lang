@@ -33,3 +33,17 @@ println(v2)                               // [1, 2, 3, 4]
 For vector math (dot, norm, sum, mean), see [math](math.md). For advanced
 linear-algebra helpers (normalize, project, cross, reflect), see
 [libs/math](../standard-library/libs-math.md).
+
+## Element-wise mapping: `.map(fn)`
+
+Apply a user function or lambda to every element of a vector. Always
+available — no `include` required:
+
+```rhodesia
+vec: v = [1.0, 2.0, 3.0]
+vec: squared = v.map(fn(x) -> x * x)   // [1, 4, 9]
+```
+
+The function must take a single numeric scalar and return a numeric scalar.
+See [`.map(fn)`](../language/operators.md#element-wise-user-functions-mapfn)
+for the full reference.

@@ -53,17 +53,24 @@ also accept `tuple` / `record` field access via the dot-free call form
 | `string.repeat(s, n)` | Repeat `s` `n` times |
 | `string.at(s, i)` | Character at index `i` |
 | `string.concat(a, b)` | Concatenate two strings |
+| `string.format(fmt, ...)` | Replace each `{}` in `fmt` with the next value |
+
+`string.format` takes as many values as `fmt` has `{}`; write `{{` or `}}`
+for a literal brace.
+
+```rhodesia
+println(string.format("{} tiene {} años", "Ana", 41))   // Ana tiene 41 años
+```
 
 ## Split / Join
 
 | Function | Description |
 |---|---|
-| `string.split(s, sep)` | Split on `sep` (currently a placeholder) |
+| `string.split(s, sep)` | Split on `sep` into an `arr` of strings |
 | `string.join(parts, sep)` | Join `parts` with `sep` (placeholder) |
 
-> `split` and `join` are placeholders in the current build. Add a
-> real implementation when needed — current users rely on manual
-> `string.find` + `string.substr` loops.
+> `join` is a placeholder in the current build. Concatenate in a loop
+> with `string.concat` instead.
 
 ## Conversion
 

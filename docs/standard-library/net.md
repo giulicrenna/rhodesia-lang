@@ -7,7 +7,7 @@ parent: Standard Library
 
 # Net Module
 
-The `net` module provides TCP socket primitives and an HTTP/1.1 client built directly on POSIX sockets. No external dependencies are required.
+The `net` module provides TCP and UDP sockets and an HTTP/1.1 client and server built directly on the system sockets (POSIX or Winsock). No external dependencies are required.
 
 > **Note:** HTTPS is not supported in this version (no TLS). All HTTP functions work only with `http://` URLs.
 
@@ -15,7 +15,10 @@ The `net` module provides TCP socket primitives and an HTTP/1.1 client built dir
 
 - [Constants](#constants)
 - [Socket API](#socket-api)
+- [Multiplexing](#multiplexing)
+- [UDP API](#udp-api)
 - [HTTP API](#http-api)
+- [HTTP Server](#http-server)
 - [Response Record](#response-record)
 - [Examples](#examples)
 
@@ -194,6 +197,62 @@ println("Client IP:", info.host, "Port:", info.port)
 
 ---
 
+### `net.set_timeout(handle, seconds)` → `bool`
+
+Limit how long `recv`, `recv_from`, `send` and `http_read` may block. A timed out `recv` returns an empty string. `0` removes the limit.
+
+```rhodesia
+net.set_timeout(sock, 10)
+```
+
+---
+
+## Multiplexing
+
+### `net.poll(handles [, timeout])` → `arr`
+
+Wait until at least one socket is ready: data to read, a connection pending on a server socket, or a connection closed by the peer. This serves many clients from a single thread.
+
+**Parameters:**
+- `handles: arr | vec` — Socket handles to watch
+- `timeout` (optional) — Seconds, fractions allowed. Omitted or negative blocks indefinitely
+
+**Returns:** The ready handles, empty on timeout. Throws on an unknown handle or an empty list.
+
+**Example:**
+```rhodesia
+arr: watched = array.create(0)
+watched = array.push(watched, server)
+watched = array.push(watched, client)
+
+for h in net.poll(watched, 5) {
+    if h == server {
+        println("New connection")
+    } else {
+        println("Data:", net.recv(h, 4096))
+    }
+}
+```
+
+---
+
+## UDP API
+
+| Function | Description |
+|----------|-------------|
+| `net.udp_socket([port])` → `int` | Create a UDP socket. Without a port the system picks one |
+| `net.send_to(handle, host, port, data)` → `int` | Send one datagram. Returns bytes sent or `-1` |
+| `net.recv_from(handle, size)` → `record` | Receive one datagram as `{data, host, port}`, truncated to `size` (1–65535). `host` is empty on timeout or error |
+
+```rhodesia
+int: server = net.udp_socket(9001)
+record: msg = net.recv_from(server, 1024)
+net.send_to(server, msg.host, msg.port, string.concat("echo: ", msg.data))
+net.close(server)
+```
+
+---
+
 ## HTTP API
 
 High-level functions that open a connection, send a request, read the full response, and close the connection automatically.
@@ -236,7 +295,7 @@ println("Status:", resp.status)
 
 ---
 
-### `net.http_request(method, url [, body [, headers]])` → `record`
+### `net.http_request(method, url [, body [, headers [, timeout]]])` → `record`
 
 Generic HTTP request for any verb.
 
@@ -245,12 +304,15 @@ Generic HTTP request for any verb.
 - `url: str` — Target URL (`http://` only)
 - `body: str` (optional) — Request body
 - `headers: map` (optional) — Additional request headers as `map{str -> str}`
+- `timeout` (optional) — Seconds for the whole exchange; `0` or omitted means no limit. On expiry it raises `timeout after N s`
 
 **Returns:** [Response record](#response-record).
 
 **Example:**
 ```rhodesia
-map: hdrs = {"Content-Type": "application/json", "Authorization": "Bearer token123"}
+map: hdrs = mapping.create()
+mapping.put(hdrs, "Content-Type", "application/json")
+mapping.put(hdrs, "Authorization", "Bearer token123")
 str: payload = "{\"key\": \"value\"}"
 record: resp = net.http_request("PUT", "http://api.example.com/item/1", payload, hdrs)
 println("Status:", resp.status)
@@ -281,7 +343,61 @@ println(ct)                      // application/json
 
 ---
 
+## URL encoding
+
+| Function | Description |
+|---|---|
+| `net.url_encode(text)` | Percent-encode everything outside `A-Z a-z 0-9 - . _ ~` |
+| `net.url_decode(text [, plus_as_space])` | Decode `%XX`; `+` becomes a space unless `plus_as_space` is `false` |
+
+## HTTP Server
+
+For routing, validation and middleware see [RabbitAPI](rabbitapi.md). When the
+request read by `net.http_read` was a `HEAD`, `net.http_respond` sends the
+headers without the body.
+
+Accept clients with `net.listen()` and `net.accept()`, then use the two functions below.
+
+### `net.http_read(handle [, timeout])` → `record`
+
+Read one request from an accepted client. `timeout` limits the whole request, in
+seconds, so a client that sends one byte at a time cannot hold the connection.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `method` | `str` | `"GET"`, `"POST"`, … |
+| `path` | `str` | Path without the query string, not percent-decoded |
+| `query` | `str` | Text after `?` |
+| `version` | `str` | `"HTTP/1.1"` |
+| `headers` | `map` | Keys are lowercase |
+| `body` | `str` | Body delimited by `Content-Length` |
+| `error` | `str` | Empty when the request is complete |
+
+A connection closed before sending anything sets `error` to `empty request`. A closed connection, a timeout, a malformed or chunked request, headers over 64 KiB or a body over 16 MiB set `error` and leave the other fields empty.
+
+### `net.http_respond(handle, status, body [, headers])` → `bool`
+
+Send a response. `Content-Length` and `Connection: close` are set automatically and `Content-Type` defaults to `text/plain; charset=utf-8`. Header names or values with line breaks are rejected. Returns `false` if the client is gone. Call `net.close()` afterwards.
+
+```rhodesia
+int: server = net.listen(8080)
+int: client = net.accept(server)
+net.set_timeout(client, 5)
+record: req = net.http_read(client)
+
+if req.error == "" {
+    net.http_respond(client, 200, string.concat("You asked for ", req.path))
+}
+
+net.close(client)
+net.close(server)
+```
+
+---
+
 ## Examples
+
+Complete programs: `examples/07_io/http_server.rho`, `multi_client_server.rho` and `udp_echo.rho`.
 
 ### Simple HTTP GET
 
@@ -297,7 +413,8 @@ if resp.status == 200 {
 ### POST JSON data
 
 ```rhodesia
-map: headers = {"Content-Type": "application/json"}
+map: headers = mapping.create()
+mapping.put(headers, "Content-Type", "application/json")
 str: body = "{\"user\": \"alice\", \"score\": 42}"
 record: resp = net.http_request("POST", "http://httpbin.org/post", body, headers)
 println("Response:", resp.body)
@@ -332,7 +449,7 @@ println("Connected:", peer.host, ":", peer.port)
 str: msg = net.recv(client, 1024)
 println("Received:", msg)
 
-net.send(client, "echo: " + msg)
+net.send(client, string.concat("echo: ", msg))
 net.close(client)
 net.close(server)
 ```
@@ -343,5 +460,5 @@ net.close(server)
 
 - **No HTTPS**: TLS is not supported. Use an HTTP-only endpoint or a reverse proxy.
 - **IPv4 only**: IPv6 is not implemented.
-- **Blocking I/O**: All calls block the interpreter thread. There is no async/non-blocking mode.
-- **No timeout**: `net.recv_all()` and `net.accept()` block indefinitely.
+- **Blocking calls**: They block the calling thread only; use [`thread`](thread.md) to serve several connections at once.
+- **HTTP server**: One request per connection; no keep-alive or chunked requests.

@@ -39,8 +39,8 @@ or integers; values can be any Rhodesia type.
 |---|---|
 | `mapping.size(m)` | Number of entries |
 | `mapping.isempty(m)` | `true` if no entries |
-| `mapping.keys(m)` | List of keys |
-| `mapping.values(m)` | List of values |
+| `mapping.keys(m)` | `arr` of keys, sorted |
+| `mapping.values(m)` | `arr` of values, ordered by key |
 
 ## Examples
 
@@ -52,7 +52,7 @@ mapping.set(m, "version", 1)
 string: n = mapping.get(m, "name")         // "Rhodesia"
 bool:    ok = mapping.has(m, "version")    // true
 
-arr: ks = mapping.keys(m)                  // ["name", "version"]
+arr: ks = mapping.keys(m)                  // name, version
 int: sz = mapping.size(m)                  // 2
 ```
 

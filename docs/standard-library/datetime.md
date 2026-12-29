@@ -35,6 +35,13 @@ Date, time, duration, and timestamp types.
 | `datetime.diff_seconds(a, b)` | `(a - b)` in seconds |
 | `datetime.diff_days(a, b)` | `(a - b)` in days |
 
+## Measuring and waiting
+
+| Function | Description |
+|---|---|
+| `datetime.monotonic()` | `float64` seconds from a clock that never goes back; subtract two readings |
+| `datetime.sleep(seconds)` | Pause the calling thread; other [threads](thread.md) keep running |
+
 ## Format Tokens
 
 `datetime.format` accepts the conventional `strftime` tokens:

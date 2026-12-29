@@ -36,3 +36,17 @@ For matrix math (transpose, inverse, multiplication), see
 [math](math.md). For advanced linear-algebra helpers (determinant, trace,
 Hadamard, eigenvalues, decompositions), see
 [libs/math](../standard-library/libs-math.md).
+
+## Element-wise mapping: `.map(fn)`
+
+Apply a user function or lambda to every cell of a matrix. Always
+available — no `include` required:
+
+```rhodesia
+mat: M = [[1.0, 2.0], [3.0, 4.0]]
+mat: squared = M.map(fn(x) -> x * x)   // [[1, 4], [9, 16]]
+```
+
+The function must take a single numeric scalar and return a numeric scalar.
+See [`.map(fn)`](../language/operators.md#element-wise-user-functions-mapfn)
+for the full reference.

@@ -89,7 +89,7 @@ choco install mingw cmake eigen -y
 $env:Path = "C:\ProgramData\mingw64\mingw64\bin;C:\Program Files\CMake\bin;" + $env:Path
 
 # 3. Configure and build (no Ninja required)
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --fresh -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 8
 
 # 4. Run
@@ -397,6 +397,27 @@ println(n)
 | `net.http_get(url)` | HTTP GET → `record{status, body, headers}` |
 | `net.http_post(url, body)` | HTTP POST → `record{status, body, headers}` |
 | `net.http_request(method, url, body, headers)` | Generic HTTP → `record` |
+| `net.url_encode(text)` / `net.url_decode(text)` | Percent-encoding |
+
+#### APIs (`json` module and RabbitAPI)
+
+`json.parse`, `json.stringify` and `json.type_of` are built in. The
+[RabbitAPI](docs/standard-library/rabbitapi.md) library adds routing, schema
+validation, response models, routers, middleware and an HTTP client:
+
+```rhodesia
+include rabbitapi
+
+@get("/hello/{name}")
+fun hello(str: name, int: times = 1) -> map {
+    return {hello: name, times: times}
+}
+
+run(port: 8000)
+```
+
+Swagger UI is served at `/docs` and requests are served concurrently
+([`thread`](docs/standard-library/thread.md)). More in [examples/13_rabbitapi](examples/13_rabbitapi).
 
 #### String Functions
 | Function | Description | Example |

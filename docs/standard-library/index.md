@@ -25,7 +25,11 @@ exposing a focused set of functions. Modules are accessed with the
 | [`array`](array.md) | Dynamic array helpers |
 | [`datetime`](datetime.md) | Date / time / timestamp types |
 | [`io`](io.md) | File I/O and user input |
-| [`net`](net.md) | TCP sockets and HTTP/1.1 client |
+| [`net`](net.md) | TCP/UDP sockets, HTTP/1.1 client and server |
+| [`json`](json.md) | JSON parsing and serialization |
+| [`thread`](thread.md) | Run functions concurrently |
+| [`os`](os.md) | Command line arguments, environment variables, exit code |
+| [`regex`](regex.md) | Regular expressions |
 | [`plot`](plot.md) | Matplotlib-like 2D plotting (SVG output) |
 
 A second-tier user-space library — [`libs/math`](libs-math.md) — bundles
@@ -34,6 +38,9 @@ regression. Import it with `include math`.
 
 The [`plot`](plot.md) library is also user-space (lives under `libs/plot/`).
 Import with `include plot`.
+
+[RabbitAPI](rabbitapi.md) (under `libs/rabbitapi/`) builds HTTP/JSON APIs.
+Import with `include rabbitapi`.
 
 ## Top-level Built-ins
 

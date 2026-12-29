@@ -19,11 +19,13 @@ broadcasts).
 | `+` | Addition | `int`, `float64`, `vec`, `mat` |
 | `-` | Subtraction | `int`, `float64`, `vec`, `mat` |
 | `*` | Multiplication | `int`, `float64`, `vec` (elementwise), `mat` (matrix product) |
-| `/` | Division | `int`, `float64`, `vec` (elementwise) |
-| `%` | Modulo | `int` |
+| `/` | Division | `int`, `float64`, `vec` (elementwise), `mat` (elementwise) |
+| `%` | Modulo | `int`, `float64`, `vec` (elementwise), `mat` (elementwise) |
 
-For `/` on `vec`: `v / s`, `s / v`, and `v / v` all work element-wise
-(raises a division-by-zero runtime error if any divisor element is zero).
+For `/` and `%` on `vec` and `mat`: `x / s`, `s / x`, and `x / y` all work
+element-wise (raises a division-by-zero runtime error if any divisor element is
+zero). `mat * mat` is the matrix product; use `math.hadamard(A, B)` for the
+elementwise one.
 
 Broadcasting: a scalar combined with a vector or matrix applies elementwise.
 

@@ -20,10 +20,12 @@ This page describes the internal architecture and design of the Rhodesia languag
 
 ## System Overview
 
-Rhodesia follows a traditional compiler/interpreter architecture:
+Rhodesia follows a traditional compiler/interpreter architecture with two
+execution engines:
 
 ```
-Source Code → Lexer → Parser → AST → Evaluator → Result
+Source Code → Lexer → Parser → AST → Bytecode VM (default) → Result
+                                  └─→ tree-walking evaluator (--eval)
 ```
 
 ### Key Components
@@ -31,9 +33,10 @@ Source Code → Lexer → Parser → AST → Evaluator → Result
 1. **Lexer**: Tokenizes source code
 2. **Parser**: Builds Abstract Syntax Tree (AST)
 3. **Symbol Table**: Manages variables and scopes
-4. **Evaluator**: Executes the AST
-5. **Built-ins**: Core functions and libraries
-6. **Eigen Backend**: Numerical computation engine
+4. **Bytecode VM**: Default engine; compiles the AST to bytecode and executes it
+5. **Tree-walking evaluator**: Selectable with `--eval`; slower, easier to debug, used by the REPL
+6. **Built-ins**: Core functions and libraries
+7. **Eigen Backend**: Numerical computation engine
 
 ## Compiler Pipeline
 
@@ -63,15 +66,15 @@ graph TD
 
 ### Semantic Analysis
 
-The evaluator checks types and executes operations:
+The VM checks types and executes operations:
 
 ```mermaid
 flowchart TD
     AST --> TypeCheck
     TypeCheck -->|Valid| Execution
     TypeCheck -->|Invalid| Error
-    Execution --> EigenOps
-    EigenOps --> Result
+    Execution --> VM
+    VM --> Result
 ```
 
 ## Type System

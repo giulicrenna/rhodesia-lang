@@ -192,3 +192,30 @@ sumAll(1, rest: [2, 3, 4])    // rest is keyword-bound to [2, 3, 4]
 
 If a parameter or local variable shadows a function name, the local binding
 takes precedence inside its scope. Rename to avoid ambiguity.
+
+## Decorators
+
+`@name(args)` above a top-level `fun` calls `name(target, args)` right after the
+declaration. `@name` alone calls `name(target)`, and stacked decorators apply
+from the bottom up. The function keeps its name and is not replaced.
+
+```rhodesia
+fun command(record: target, str: help = "") -> void {
+    println(target.name, ": ", help)
+}
+
+@command(help: "Says hello")
+fun greet(str: name) -> str {
+    return string.concat("hello ", name)
+}
+```
+
+| `target` field | Content |
+|---|---|
+| `name` | Function name |
+| `fn` | The function |
+| `params` | Tuple of `{name, type, required, default}` |
+| `invoke` | `invoke(args)` calls the function with one `arr` element per parameter |
+| `refs` | For keyword arguments given as a variable, or a call on one, the variable's name: `body: Item` and `body: list_of(Item)` give `refs.body == "Item"` |
+
+Decorated functions cannot be variadic.

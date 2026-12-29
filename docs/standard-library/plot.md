@@ -82,10 +82,8 @@ or more panels (`_PANELS` array); each panel holds its own series, title,
 labels, axis limits, and legend flag. The figure-level setters (line width,
 alpha, background, theme) are shared across all panels.
 
-State vars are declared in `index.rho` (not a sub-file) because Rhodesia's
-`include` shares function definitions across sibling includes but **not**
-variable declarations — each include runs its top-level statements in a
-private scope. Sub-files are functions-only.
+State vars are declared in `plot.rho`. `include plot` loads every file of the
+folder as one module, so all of them share that state.
 
 ## Themes
 
@@ -125,7 +123,7 @@ Call before `savefig()`. Call `figure()` to reset to defaults + default theme.
 
 ```
 libs/plot/
-├── index.rho                — entry: state vars + public API
+├── plot.rho                 — state vars + public API
 ├── format/
 │   └── format.rho           — number formatting (_num_to_str, _int_to_str, _intify)
 ├── themes/
@@ -146,10 +144,8 @@ libs/plot/
     └── subplot.rho          — subplot(), current_subplot()
 ```
 
-State vars are declared in `index.rho` (not a sub-file) because Rhodesia's
-`include` shares function definitions across sibling includes but **not**
-variable declarations — each include runs its top-level statements in a
-private scope. Sub-files are functions-only.
+State vars are declared in `plot.rho`. `include plot` loads every file of the
+folder as one module, so all of them share that state.
 
 ## Examples
 

@@ -37,7 +37,10 @@ avoids name conflicts.
 
 ## User Libraries (`libs/`)
 
-A library is a folder with an `info.json` index. The bundled `libs/math/`
+A library is a folder under `libs/`. `include name` loads every `.rho` file
+inside it as a single module: subfolders first, then the files at its root, each
+group in alphabetical order. No index file is needed (an `index.rho`, if
+present, replaces that automatic list). The bundled `libs/math/`
 ships with Rhodesia and is imported with a single statement:
 
 ```rhodesia
@@ -52,34 +55,25 @@ The folder structure looks like:
 ```
 libs/
   math/
-    info.json     # index
-    index.rho     # re-exports
+    info.json     # optional metadata
     core/
     linear_algebra/
     numerical/
     statistics/
 ```
 
-### `info.json`
-
-The index file describes the library and its sub-modules. Example:
-
-```json
-{
-  "name": "math",
-  "version": "1.0.0",
-  "description": "Numerical extensions for Rhodesia",
-  "modules": {
-    "core":          { "file": "core/core.rho" },
-    "linear_algebra":{ "file": "linear_algebra/index.rho" },
-    "numerical":     { "file": "numerical/index.rho" },
-    "statistics":    { "file": "statistics/index.rho" }
-  }
-}
-```
-
 See [libs-math](../standard-library/libs-math.md) for the full surface area
 of the bundled `math` library.
+
+## Files Next to Your Code
+
+`__dir__` is the folder of the `.rho` file it is written in, with `/` as the
+separator. Use it to open files shipped with a script or library, whatever the
+current working directory is:
+
+```rhodesia
+str: template = io.read_file(string.concat(__dir__, "/templates/page.html"))
+```
 
 ## Search Path
 

@@ -19,8 +19,8 @@ using <acquire-expression> as <name> {
 }
 ```
 
-When the block exits — normally or via `throw` — the resource is released
-automatically.
+When the block exits — normally, through an error or `throw`, or with `return`,
+`break` or `continue` — the resource is released automatically.
 
 ## Files
 
@@ -56,8 +56,9 @@ The block:
 
 1. Evaluates the acquire expression and binds the result to `<name>`.
 2. Runs the body.
-3. Calls the matching close function on `<name>` (for `io.open` it is
-   `io.close`, for `net.socket` it is `net.close`).
+3. Closes the handle that step 1 produced: a file as `io.close` would, a socket
+   (`net.socket`, `net.listen`, `net.accept`, `net.udp_socket`) as `net.close`
+   would. Reassigning `<name>` in the body does not change what gets closed.
 4. Re-raises any in-flight exception **after** the close.
 
 ## When to Use

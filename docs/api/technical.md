@@ -18,8 +18,9 @@ Rhodesia consists of several key components:
 1. **Lexer**: Converts source code to tokens
 2. **Parser**: Builds Abstract Syntax Tree (AST)
 3. **Symbol Table**: Manages variables and scoping
-4. **Evaluator**: Executes AST nodes
-5. **Built-ins**: Core functions and operations
+4. **Bytecode VM**: Default engine; compiles the AST to bytecode and executes it
+5. **Tree-walking evaluator**: Selectable with `--eval`; slower, easier to debug, used by the REPL
+6. **Built-ins**: Core functions and operations
 
 ### AST Structure
 
@@ -40,6 +41,23 @@ Common AST node types:
 - `FunctionCallNode`: Function invocations
 - `IfNode`: Conditional statements
 - `ForNode`: Loop constructs
+
+## Execution Engines
+
+Rhodesia compiles every program to bytecode and runs it on the **bytecode VM**
+by default. The original **tree-walking evaluator** remains available as an
+escape hatch via `--eval`:
+
+| Engine | Flag | Notes |
+|--------|------|-------|
+| Bytecode VM | (default) | Fast; bytecode compiled once, executed on the VM |
+| Tree-walking | `--eval` | Much slower; easier to debug; used by the REPL |
+
+```bash
+./rhodesia script.rho          # bytecode VM (default)
+./rhodesia --eval script.rho   # tree-walking evaluator
+./rhodesia -e "println(1+1)"   # inline, bytecode VM
+```
 
 ## Type System Implementation
 
@@ -206,7 +224,7 @@ target_link_libraries(rhodesia Eigen3::Eigen)
 ### Compilation Flags
 
 - **Debug**: `-O0 -g -Wall`
-- **Release**: `-O3 -march=native -DNDEBUG`
+- **Release**: `-O3 -march=native -DNDEBUG` (`-DRHODESIA_NATIVE=OFF` drops `-march=native`)
 
 ## Testing Framework
 

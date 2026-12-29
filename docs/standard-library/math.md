@@ -36,6 +36,33 @@ functions accept scalars or vectors; for matrices they apply elementwise.
 
 `math.sqrt`, `math.exp`, `math.log`, `math.abs`.
 
+`math.pow(a, b)`, `math.sign(x)` and `math.clamp(x, lo, hi)` are elementwise
+too. `math.maximum(a, b)` and `math.minimum(a, b)` compare element by element,
+whereas `math.max` and `math.min` reduce to a single value.
+
+In all of these, scalars are broadcast and every `vec` / `mat` argument must
+have the same shape.
+
+## Random numbers
+
+| Function | Returns |
+|---|---|
+| `math.seed(n)` | Fixes the sequence; without it the seed comes from the clock |
+| `math.rand()`, `math.rand(n)`, `math.rand(m, n)` | Uniform in [0, 1): float64, vec or mat |
+| `math.randn()`, `math.randn(n)`, `math.randn(m, n)` | Standard normal |
+| `math.randint(lo, hi)`, `(lo, hi, n)`, `(lo, hi, m, n)` | Integers in [lo, hi) |
+| `math.shuffle(n)` | `arr` with a permutation of 0..n-1 |
+| `math.shuffle(v)`, `math.shuffle(M)` | Copy with its elements / rows reordered |
+
+`rand` can also be written without the `math.` prefix. A given seed produces the
+same sequence on every platform.
+
+```rhodesia
+math.seed(42)
+mat: W = math.randn(64, 32)
+arr: order = math.shuffle(100)
+```
+
 ## Trigonometry
 
 `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`, `math.atan`,
@@ -65,6 +92,7 @@ When every argument is an integer, the result is an integer.
 |---|---|
 | `math.norm(v)` | L2 norm of a vector, Frobenius norm of a matrix |
 | `math.dot(u, v)` | Dot product of two vectors |
+| `math.hadamard(a, b)` | Elementwise product of two matrices or two vectors of the same shape |
 | `math.transpose(M)` | Matrix (or vector) transpose |
 | `math.inv(M)` | Matrix inverse (square, non-singular) |
 | `math.rows(M)` | Number of rows |
