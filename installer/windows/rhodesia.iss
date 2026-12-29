@@ -37,9 +37,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "staging\src\build\{#MyAppExeName}"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "staging\src\libs\math\*"; DestDir: "{app}\libs\math"; Flags: recursesubdirs
+Source: "staging\src\libs\*"; DestDir: "{app}\libs"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "staging\src\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\src\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+; An index.rho left by an older version would replace the automatic file list
+Type: files; Name: "{app}\libs\math\index.rho"
+Type: files; Name: "{app}\libs\flash\index.rho"
+Type: files; Name: "{app}\libs\plot\index.rho"
 
 [Dirs]
 Name: "{app}\libs"; Permissions: users-modify

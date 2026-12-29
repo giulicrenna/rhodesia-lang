@@ -3,16 +3,15 @@
 Builds a Windows installer for the [Rhodesia programming language](../../README.md)
 using [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
-The installer bundles the pre-compiled `rhodesia.exe` from the
-[latest GitHub release](https://github.com/giulicrenna/rhodesia-lang/releases/latest).
-No C++ toolchain is required on the build machine.
+The installer bundles `rhodesia.exe`, compiled from your local sources, and
+everything under `libs\`.
 
 ## What it produces
 
-`installer\windows\Output\rhodesia-setup-0.1.0.exe` — a standard Windows installer
+`installer\windows\Output\rhodesia-setup-<version>.exe` — a standard Windows installer
 that, when run by an end user:
 
-- Installs `rhodesia.exe`, the stdlib (`libs\math\`) and metadata to
+- Installs `rhodesia.exe`, the libraries (`libs\`) and metadata to
   `C:\Program Files\Rhodesia\` (configurable).
 - Adds `C:\Program Files\Rhodesia\bin` to the system PATH.
 - Sets `RHODESIA_LIB_PATH=C:\Program Files\Rhodesia\libs` so the
@@ -28,22 +27,23 @@ Build machine:
 | Windows 10/11 | 64-bit |
 | PowerShell 5+ | Built into Windows 10/11 |
 | Inno Setup 6 | https://jrsoftware.org/isinfo.php — adds `ISCC.exe` to `Program Files` |
-| Internet access | The script downloads `rhodesia_win64.exe` from the latest GitHub release |
+| CMake, MinGW-w64, Eigen3 | To compile `rhodesia.exe` |
 
 ## Build
 
 From the repo root:
 
 ```powershell
-cd installer\windows
-.\build-installer.ps1
+.\installer\windows\build-installer.ps1
 ```
 
-The script downloads `rhodesia_win64.exe` from the latest GitHub release,
-stages the support files (`LICENSE`, `README.md`, `libs\math\*`) from the
-local checkout, and invokes `ISCC.exe` on `rhodesia.iss`. The final
-installer lands in `installer\windows\Output\rhodesia-setup-0.1.0.exe`
-(size mirrors the released binary — currently ~6 MB compressed).
+The script compiles `rhodesia.exe`, stages it with `LICENSE`, `README.md` and
+`libs\`, and invokes `ISCC.exe` on `rhodesia.iss`. The version in the file name comes from
+`MyAppVersion` in `rhodesia.iss`.
+
+It compiles in `build\portable` with `-DRHODESIA_NATIVE=OFF`, so the installed
+binary runs on any 64-bit PC. A regular build in `build\` keeps
+`-march=native`, which is faster but only safe on the machine that made it.
 
 ### Options
 
@@ -54,7 +54,7 @@ installer lands in `installer\windows\Output\rhodesia-setup-0.1.0.exe`
 
 ## End-user install
 
-Double-click `rhodesia-setup-0.1.0.exe`, approve the UAC prompt, accept
+Double-click `rhodesia-setup-<version>.exe`, approve the UAC prompt, accept
 the MIT license, optionally tick **Create desktop icon**, and click
 **Install**. The installer asks for admin rights because it writes to
 `Program Files` and edits the system PATH.
@@ -89,24 +89,16 @@ The uninstaller removes `C:\Program Files\Rhodesia\`, strips the
 ```
 installer/windows/
 ├── rhodesia.iss          # Inno Setup template (paths relative to this dir)
-├── build-installer.ps1   # Orchestrator: download -> package
+├── build-installer.ps1   # Orchestrator: stage -> package
 ├── README.md             # This file
-├── staging/              # Downloaded binary + staged support files (gitignored)
+├── staging/              # Staged binary + support files (gitignored)
 └── Output/               # Generated installer (gitignored)
 ```
 
 ## Troubleshooting
 
-**Download fails — "Could not download rhodesia_win64.exe".**
-The latest release on GitHub does not have a Windows binary published
-under that name. Either publish one with the expected name, or update
-the `$AssetName` variable at the top of `build-installer.ps1` to match
-the asset you uploaded.
-
-**Downloaded file is only a few KB.**
-The script aborts with a clear error if the downloaded asset is
-suspiciously small. The release either has no Windows binary or
-uploaded a corrupt file — re-publish and retry.
+**`CMake configuration failed` / `Compilation failed`.**
+`cmake`, `g++` and `mingw32-make` must be on PATH and Eigen3 installed.
 
 **`ISCC.exe not found`.**
 Install Inno Setup 6 (default path: `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`).

@@ -1,11 +1,8 @@
 # installer/build-installer.ps1
-# Builds rhodesia-setup-0.1.0.exe from the pre-compiled binary on the
-# latest GitHub release, then packages it via Inno Setup.
+# Compiles rhodesia for any 64-bit PC (in build\portable, leaving build\ as it
+# is) and packages it with libs\ using Inno Setup.
 #
-# Pipeline: download rhodesia_win64.exe from releases/latest -> ISCC package
-# Output:   installer/Output/rhodesia-setup-0.1.0.exe
-#
-# Edit $RepoSlug / $AssetName below to point at a different release.
+# Output: installer/windows/Output/rhodesia-setup-<version>.exe
 
 [CmdletBinding()]
 param(
@@ -14,10 +11,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-
-# Release asset configuration
-$RepoSlug  = "giulicrenna/rhodesia-lang"
-$AssetName = "rhodesia_win64.exe"
 
 # Paths (absolute, computed once)
 $ScriptDir  = (Resolve-Path $PSScriptRoot).Path
@@ -67,21 +60,14 @@ try {
         Remove-Item -Recurse -Force $StagingDir
     }
 
-    Write-Step "Downloading $AssetName from latest release"
+    Write-Step "Compiling a portable build"
+    $portableDir = Join-Path $RepoRoot "build\portable"
+    & cmake -S $RepoRoot -B $portableDir -G "MinGW Makefiles" -DRHODESIA_NATIVE=OFF
+    if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed." }
+    & cmake --build $portableDir
+    if ($LASTEXITCODE -ne 0) { throw "Compilation failed." }
     New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
-    $assetUrl = "https://github.com/$RepoSlug/releases/latest/download/$AssetName"
-    $exeDest  = Join-Path $BuildDir "rhodesia.exe"
-    Write-Host "  $assetUrl"
-    try {
-        Invoke-WebRequest -Uri $assetUrl -OutFile $exeDest -UseBasicParsing
-    } catch {
-        throw "Could not download $AssetName from $assetUrl. Has a Windows binary been published to the latest release? ($($_.Exception.Message))"
-    }
-    $downloadedBytes = (Get-Item $exeDest).Length
-    if ($downloadedBytes -lt 1MB) {
-        throw "Downloaded $AssetName is only $downloadedBytes bytes - looks like an error page, not a binary."
-    }
-    Write-Host ("  Downloaded {0:N1} MB" -f ($downloadedBytes / 1MB))
+    Copy-Item -Path (Join-Path $portableDir "rhodesia.exe") -Destination $BuildDir -Force
 
     Write-Step "Staging support files from local checkout"
     New-Item -ItemType Directory -Force -Path $SrcDir | Out-Null
@@ -90,13 +76,10 @@ try {
     $libsSrc = Join-Path $RepoRoot "libs"
     $libsDst = Join-Path $SrcDir "libs"
     if (Test-Path $libsSrc) {
+        # Files removed from libs/ must not survive in a previous staging
+        if (Test-Path $libsDst) { Remove-Item -Recurse -Force $libsDst }
         New-Item -ItemType Directory -Force -Path $libsDst | Out-Null
         Copy-Item -Path "$libsSrc\*" -Destination $libsDst -Recurse -Force
-    }
-
-    $exePath = Join-Path $BuildDir "rhodesia.exe"
-    if (-not (Test-Path $exePath)) {
-        throw "Downloaded asset not found at $exePath."
     }
 
     Write-Step "Running Inno Setup Compiler"
@@ -109,7 +92,8 @@ try {
         Pop-Location
     }
 
-    $setupExe = Join-Path $OutputDir "rhodesia-setup-0.1.0.exe"
+    $version  = (Select-String -Path $IssPath -Pattern '#define MyAppVersion "([^"]+)"').Matches[0].Groups[1].Value
+    $setupExe = Join-Path $OutputDir "rhodesia-setup-$version.exe"
     Write-Host ""
     if (Test-Path $setupExe) {
         $sizeMb = (Get-Item $setupExe).Length / 1MB
