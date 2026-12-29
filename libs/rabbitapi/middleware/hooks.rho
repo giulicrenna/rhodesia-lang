@@ -1,0 +1,26 @@
+// Middleware propio: corre antes y después de cada handler.
+
+arr: _before = array.create(0)
+arr: _after = array.create(0)
+
+fun _require_params(record: target, int: expected, str: kind) -> void {
+    int: count = 0
+    for param in target.params {
+        count = count + 1
+    }
+    if count != expected {
+        throw string.concat("@", kind, ": ", target.name, "() must take ", string.from(expected), " parameter(s)")
+    }
+}
+
+// Corre antes de cada handler. Para rechazar: throw http_error(...)
+fun before(record: target) -> void {
+    _require_params(target, 1, "before")
+    array.push(_before, target)
+}
+
+// Corre después, también en errores. Puede modificar res.headers.
+fun after(record: target) -> void {
+    _require_params(target, 2, "after")
+    array.push(_after, target)
+}

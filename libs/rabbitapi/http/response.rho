@@ -1,0 +1,40 @@
+// Un handler puede devolver cualquier valor (se envía como JSON) o una de
+// estas respuestas.
+
+fun _response(int: status, str: body, str: content_type, map: headers = null) -> record {
+    map: merged = mapping.create()
+    mapping.put(merged, "Content-Type", content_type)
+    if json.type_of(headers) != "null" {
+        mapping.update(merged, _to_map(headers))
+    }
+    return {__response__: true, status: status, body: body, headers: merged}
+}
+
+fun json_response(map: content, int: status = 200, map: headers = null) -> record {
+    return _response(status, json.stringify(content), "application/json", headers: headers)
+}
+
+fun text_response(str: content, int: status = 200, map: headers = null) -> record {
+    return _response(status, content, "text/plain; charset=utf-8", headers: headers)
+}
+
+fun html_response(str: content, int: status = 200, map: headers = null) -> record {
+    return _response(status, content, "text/html; charset=utf-8", headers: headers)
+}
+
+fun redirect(str: url, int: status = 307) -> record {
+    map: headers = mapping.create()
+    mapping.put(headers, "Location", url)
+    return _response(status, "", "text/plain; charset=utf-8", headers: headers)
+}
+
+fun _from_result(map: result, int: status) -> record {
+    if status == 204 {
+        return _response(204, "", "application/json")
+    }
+    str: text = json.stringify(result)
+    if string.startswith(text, "{\"__response__\":") == 1 {
+        return result
+    }
+    return _response(status, text, "application/json")
+}

@@ -1,0 +1,56 @@
+// Cliente HTTP. Devuelve {status, ok, headers, body, json}.
+
+fun _result(int: status, map: headers, str: body) -> record {
+    map: lowered = _lowercase_keys(headers)
+    map: parsed = mapping.create()
+    mapping.put(parsed, "json", null)
+    if body != "" {
+        if _header_contains(lowered, "content-type", "json") {
+            try {
+                mapping.put(parsed, "json", json.parse(body))
+            } catch e {
+                println("RabbitAPI: invalid JSON in response")
+            }
+        }
+    }
+    bool: ok = false
+    if status >= 200 {
+        ok = status < 300
+    }
+    return {status: status, ok: ok, headers: lowered, body: body, json: mapping.get(parsed, "json")}
+}
+
+// data: un str se envía tal cual; cualquier otro valor, como JSON.
+fun _encode_body(map: data, map: headers) -> str {
+    str: kind = json.type_of(data)
+    if kind == "null" {
+        return ""
+    }
+    if kind == "string" {
+        return data
+    }
+    if not mapping.has(headers, "Content-Type") {
+        mapping.put(headers, "Content-Type", "application/json")
+    }
+    return json.stringify(data)
+}
+
+fun _header_map(map: headers) -> map {
+    if json.type_of(headers) == "null" {
+        return mapping.create()
+    }
+    return _to_map(headers)
+}
+
+// timeout: segundos para todo el intercambio; 0 = sin límite. Al vencer lanza
+// un error que se puede atrapar con try/catch.
+fun fetch(str: method, str: url, map: data = null, map: headers = null,
+          float64: timeout = 30.0) -> record {
+    if timeout < 0 {
+        throw "fetch(): timeout must not be negative"
+    }
+    map: sent = _header_map(headers)
+    str: payload = _encode_body(data, sent)
+    record: raw = net.http_request(string.upper(method), url, payload, sent, timeout)
+    return _result(raw.status, raw.headers, raw.body)
+}

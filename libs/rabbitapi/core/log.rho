@@ -1,0 +1,11 @@
+// Una línea por evento: fecha hora NIVEL mensaje
+
+fun _log(str: level, str: message, map: detail = null) -> void {
+    str: stamp = datetime.format(datetime.now(), "{year}-{month}-{day} {hour}:{minute}:{second}")
+    str: line = string.concat(stamp, " ", level, " ", message)
+    if json.type_of(detail) == "null" {
+        println(line)
+    } else {
+        println(line, detail)
+    }
+}

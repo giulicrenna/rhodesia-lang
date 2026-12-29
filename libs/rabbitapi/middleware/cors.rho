@@ -1,0 +1,10 @@
+// Headers CORS en todas las respuestas.
+
+map: _cors = mapping.create()
+
+fun cors(str: origin = "*") -> void {
+    if origin == "" {
+        throw "cors(): origin must not be empty"
+    }
+    mapping.put(_cors, "origin", origin)
+}

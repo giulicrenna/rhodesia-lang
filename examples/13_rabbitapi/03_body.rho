@@ -1,0 +1,29 @@
+// El body se declara con un modelo, como un BaseModel de Pydantic.
+//
+//   curl -H "Content-Type: application/json" -d '{"name":"Pen","price":2.5}' http://localhost:8000/items
+//     -> 201 {"name":"Pen","price":2.5,"stock":0}
+//   curl -H "Content-Type: application/json" -d '{"name":"P","price":-1}' http://localhost:8000/items
+//     -> 422 con el detalle de cada campo
+
+include rabbitapi
+
+map: Item = model({
+    name:  field("str", min_length: 2, max_length: 50),
+    price: field("float", ge: 0),
+    stock: field("int", ge: 0, default: 0),
+    kind:  field("str", choices: {"tool", "toy"}, default: "tool"),
+    note:  "str?"
+})
+
+// El parámetro `map` recibe el body ya validado y con los defaults
+@post("/items", body: Item, status: 201)
+fun create_item(map: item) -> map {
+    return item
+}
+
+@put("/items/{item_id}", body: Item)
+fun replace_item(int: item_id, map: item) -> map {
+    return {id: item_id, item: item}
+}
+
+run(port: 8000)

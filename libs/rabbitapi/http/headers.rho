@@ -1,0 +1,19 @@
+// Headers: los nombres se comparan en minúsculas.
+
+fun _lowercase_keys(map: source) -> map {
+    map: result = mapping.create()
+    if json.type_of(source) != "null" {
+        map: entries = _to_map(source)
+        for key in mapping.keys(entries) {
+            mapping.put(result, string.lower(key), mapping.get(entries, key))
+        }
+    }
+    return result
+}
+
+fun _header_contains(map: headers, str: name, str: fragment) -> bool {
+    if mapping.has(headers, name) {
+        return string.contains(string.lower(mapping.get(headers, name)), fragment) == 1
+    }
+    return false
+}

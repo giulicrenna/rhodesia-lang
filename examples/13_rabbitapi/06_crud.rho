@@ -1,0 +1,56 @@
+// CRUD completo en memoria.
+//
+//   rhodesia examples/13_rabbitapi/06_crud.rho
+//   rhodesia examples/13_rabbitapi/07_client.rho     (en otra terminal)
+
+include rabbitapi
+
+map: users = mapping.create()
+map: ids = mapping.create()
+mapping.put(ids, "last", 0)
+
+map: User = model({
+    name: field("str", min_length: 2),
+    age:  field("int", ge: 0)
+})
+
+fun find_user(int: user_id) -> map {
+    str: key = string.from(user_id)
+    if not mapping.has(users, key) {
+        throw http_error(404, "User not found")
+    }
+    return mapping.get(users, key)
+}
+
+@get("/users")
+fun list_users() -> arr {
+    return mapping.values(users)
+}
+
+@post("/users", body: User, status: 201)
+fun create_user(map: user) -> map {
+    mapping.put(ids, "last", ids["last"] + 1)
+    mapping.put(user, "id", ids["last"])
+    mapping.put(users, string.from(ids["last"]), user)
+    return user
+}
+
+@get("/users/{user_id}")
+fun read_user(int: user_id) -> map {
+    return find_user(user_id)
+}
+
+@put("/users/{user_id}", body: User)
+fun update_user(int: user_id, map: changes) -> map {
+    map: user = find_user(user_id)
+    mapping.update(user, changes)
+    return user
+}
+
+@delete("/users/{user_id}", status: 204)
+fun delete_user(int: user_id) -> void {
+    find_user(user_id)
+    mapping.remove(users, string.from(user_id))
+}
+
+run(port: 8000)

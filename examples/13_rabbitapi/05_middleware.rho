@@ -1,0 +1,39 @@
+// Middleware, CORS, autenticación y acceso al request.
+//
+//   curl -i http://localhost:8000/public
+//   curl -i http://localhost:8000/admin/stats                                  -> 401
+//   curl -i -H "Authorization: Bearer secret" http://localhost:8000/admin/stats -> 200
+
+include rabbitapi
+
+cors(origin: "*")
+bearer_auth("secret", prefix: "/admin")
+
+// Antes de cada request. throw corta la cadena.
+@before
+fun block_curl_trace(record: req) -> void {
+    if req.method == "TRACE" {
+        throw http_error(405, "Method Not Allowed")
+    }
+    mapping.put(req.state, "seen", true)
+}
+
+// Después de cada request, también si falló
+@after
+fun add_version(record: req, record: res) -> void {
+    map: headers = res.headers
+    mapping.put(headers, "X-Api-Version", "1.0")
+}
+
+// Un parámetro `record` recibe el request completo
+@get("/public")
+fun public_info(record: req) -> map {
+    return {path: req.path, headers: req.headers, seen: req.state}
+}
+
+@get("/admin/stats")
+fun stats() -> map {
+    return {users: 3}
+}
+
+run(port: 8000)

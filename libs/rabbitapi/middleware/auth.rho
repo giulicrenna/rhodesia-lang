@@ -1,0 +1,34 @@
+// Autenticación por token Bearer.
+
+arr: _auth_prefixes = array.create(0)
+
+// Exige `Authorization: Bearer <token>` en los paths que empiezan con prefix.
+fun bearer_auth(str: token, str: prefix = "/") -> void {
+    if token == "" {
+        throw "bearer_auth(): token must not be empty"
+    }
+    if string.startswith(prefix, "/") == 0 {
+        throw string.concat("bearer_auth(): prefix must start with '/': '", prefix, "'")
+    }
+    array.push(_auth_prefixes, prefix)
+    array.push(_before, {invoke: lambda(args) { return _check_bearer(args[0], token, prefix) }})
+}
+
+fun _check_bearer(record: req, str: token, str: prefix) -> void {
+    // El preflight de CORS llega sin credenciales
+    if req.method == "OPTIONS" {
+        return
+    }
+    if string.startswith(req.path, prefix) == 0 {
+        return
+    }
+    map: headers = req.headers
+    if mapping.has(headers, "authorization") {
+        if mapping.get(headers, "authorization") == string.concat("Bearer ", token) {
+            return
+        }
+    }
+    map: challenge = mapping.create()
+    mapping.put(challenge, "WWW-Authenticate", "Bearer")
+    throw http_error(401, "Not authenticated", headers: challenge)
+}

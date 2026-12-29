@@ -1,0 +1,91 @@
+// De un request a una respuesta.
+
+// Filtra la respuesta a los campos de response_model. Si no lo cumple es un
+// error del servidor. Las respuestas armadas a mano no se tocan.
+fun _apply_response_model(record: matched, map: output) -> void {
+    str: text = json.stringify(mapping.get(output, "result"))
+    if string.startswith(text, "{\"__response__\":") == 1 {
+        return
+    }
+    arr: clean = array.create(0)
+    arr: errors = array.create(0)
+    _check(_location("response"), matched.response_model, json.parse(text), clean, errors)
+    if array.size(errors) > 0 {
+        throw string.concat("response does not match response_model: ", json.stringify(errors))
+    }
+    mapping.put(output, "result", clean[0])
+}
+
+fun _run_route(record: req) -> record {
+    arr: segments = _segments(req.path)
+    record: found = _find_route(req.method, segments)
+    map: best = found.best
+    if mapping.has(best, "route") {
+        record: matched = mapping.get(best, "route")
+        _fill_params(req.params, matched.segments, segments)
+    }
+
+    map: allowed = found.allowed
+    if mapping.isempty(allowed) {
+        if _is_docs_request(req) {
+            return _docs_response(req)
+        }
+    }
+
+    arr: hook_args = array.create(0)
+    array.push(hook_args, req)
+    for hook in _before {
+        hook.invoke(hook_args)
+    }
+
+    if mapping.isempty(allowed) {
+        throw http_error(404, "Not Found")
+    }
+    if not mapping.has(best, "route") {
+        if req.method == "OPTIONS" {
+            return _response(204, "", "text/plain; charset=utf-8", headers: _allow_header(allowed))
+        }
+        throw http_error(405, "Method Not Allowed", headers: _allow_header(allowed))
+    }
+    if req.bad_json {
+        throw http_error(400, "Invalid JSON body")
+    }
+
+    record: matched = mapping.get(best, "route")
+    record: target = matched.target
+    map: output = mapping.create()
+    mapping.put(output, "result", target.invoke(_arguments(matched, req)))
+    if json.type_of(matched.response_model) != "null" {
+        _apply_response_model(matched, output)
+    }
+    return _from_result(mapping.get(output, "result"), matched.status)
+}
+
+fun _handle(record: req) -> record {
+    map: output = mapping.create()
+    try {
+        mapping.put(output, "res", _run_route(req))
+    } catch e {
+        mapping.put(output, "res", _from_exception(e, req))
+    }
+    record: res = mapping.get(output, "res")
+
+    arr: hook_args = array.create(0)
+    array.push(hook_args, req)
+    array.push(hook_args, res)
+    for hook in _after {
+        try {
+            hook.invoke(hook_args)
+        } catch e {
+            res = _from_exception(e, req)
+        }
+    }
+
+    if mapping.has(_cors, "origin") {
+        map: headers = res.headers
+        mapping.put(headers, "Access-Control-Allow-Origin", mapping.get(_cors, "origin"))
+        mapping.put(headers, "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")
+        mapping.put(headers, "Access-Control-Allow-Headers", "Content-Type, Authorization")
+    }
+    return res
+}

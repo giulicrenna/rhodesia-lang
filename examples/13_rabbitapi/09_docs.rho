@@ -1,0 +1,36 @@
+// Swagger automático en /docs, como en FastAPI.
+//
+//   rhodesia examples/13_rabbitapi/09_docs.rho
+//   Abrir http://localhost:8000/docs      (interfaz para probar la API)
+//   El esquema está en http://localhost:8000/openapi.json
+//
+// Las rutas, los parámetros, los modelos y el bearer_auth se documentan solos.
+// Para probar /admin/items usar el botón "Authorize" con el token: secret
+
+include rabbitapi
+
+api_info(title: "Tienda", version: "1.0.0", description: "Ejemplo de RabbitAPI")
+bearer_auth("secret", prefix: "/admin")
+
+map: Item = model({
+    name:  field("str", min_length: 2),
+    price: field("float", ge: 0),
+    kind:  field("str", choices: {"tool", "toy"}, default: "tool"),
+    tags:  "arr?"
+})
+
+@get("/items/{item_id}")
+fun read_item(int: item_id, str: q = "") -> map {
+    return {item_id: item_id, q: q}
+}
+
+@post("/items", body: Item, status: 201)
+fun create_item(map: item) -> map {
+    return item
+}
+
+@delete("/admin/items/{item_id}", status: 204)
+fun delete_item(int: item_id) -> void {
+}
+
+run(port: 8000)

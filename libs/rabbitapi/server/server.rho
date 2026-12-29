@@ -1,0 +1,102 @@
+// Servidor HTTP: cada conexión se atiende en su propio hilo y se cierra al
+// responder. Sin HTTPS.
+//
+// El código Rhodesia corre de a un hilo por vez y cambia de hilo solo mientras
+// espera la red o datetime.sleep: una ruta lenta no frena a las demás, y entre
+// dos llamadas que esperan nadie más toca las variables globales.
+
+fun _log_request(int: client, record: raw, str: target, record: res, float64: started) -> void {
+    str: level = "INFO "
+    if res.status >= 400 {
+        level = "WARN "
+    }
+    if res.status >= 500 {
+        level = "ERROR"
+    }
+    record: peer = net.peer(client)
+    float64: elapsed = math.round((datetime.monotonic() - started) * 10000.0) / 10.0
+    str: message = string.concat(peer.host, " \"", raw.method, " ", target, "\" ",
+                                 string.from(res.status), " ", json.stringify(elapsed), "ms")
+    if res.status < 400 {
+        _log(level, message)
+        return
+    }
+    // El cuerpo de un error dice qué falló
+    str: detail = res.body
+    if string.length(detail) > 300 {
+        detail = string.concat(string.slice(detail, 0, 300), "...")
+    }
+    _log(level, message, detail)
+}
+
+fun _serve_client(int: client, bool: log, int: timeout, map: stats) -> void {
+    record: raw = net.http_read(client, timeout)
+    // Conexiones que el navegador abre y no usa
+    if raw.error == "empty request" {
+        return
+    }
+    float64: started = datetime.monotonic()
+    str: target = raw.path
+    record: res = _error_response(400, raw.error)
+    if raw.error == "" {
+        if raw.query != "" {
+            target = string.concat(raw.path, "?", raw.query)
+        }
+        res = _handle(_make_request(raw.method, target, raw.body, raw.headers))
+    }
+    if log {
+        _log_request(client, raw, target, res, started)
+    }
+    net.http_respond(client, res.status, res.body, res.headers)
+    mapping.put(stats, "served", mapping.get(stats, "served") + 1)
+}
+
+fun _answer(int: client, bool: log, int: timeout, map: stats) -> void {
+    try {
+        net.set_timeout(client, timeout)
+        _serve_client(client, log, timeout, stats)
+    } catch e {
+        _log("ERROR", "connection:", e)
+    }
+    net.close(client)
+}
+
+// workers: conexiones atendidas a la vez. timeout: segundos para recibir el
+// request completo (0 = sin límite). max_requests > 0 detiene el servidor
+// después de esa cantidad.
+fun run(int: port = 8000, bool: log = true, int: max_requests = 0, int: workers = 32,
+        int: timeout = 5) -> void {
+    if port < 1 or port > 65535 {
+        throw string.concat("run(): invalid port ", string.from(port))
+    }
+    if workers < 1 {
+        throw "run(): workers must be at least 1"
+    }
+    if max_requests < 0 or timeout < 0 {
+        throw "run(): max_requests and timeout must not be negative"
+    }
+    int: server = net.listen(port, 128)
+    str: url = string.concat("http://localhost:", string.from(port))
+    println(string.concat("RabbitAPI en ", url))
+    if _api_info["docs_url"] != "" {
+        println(string.concat("Docs en ", url, _api_info["docs_url"]))
+    }
+
+    map: stats = mapping.create()
+    mapping.put(stats, "served", 0)
+    arr: watched = array.create(0)
+    array.push(watched, server)
+    bool: running = true
+    while running {
+        thread.join(workers - 1)
+        if array.size(net.poll(watched, 0.1)) > 0 {
+            thread.spawn(_answer, net.accept(server), log, timeout, stats)
+        }
+        if max_requests > 0 {
+            running = mapping.get(stats, "served") < max_requests
+        }
+    }
+
+    thread.join()
+    net.close(server)
+}

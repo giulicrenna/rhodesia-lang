@@ -1,0 +1,55 @@
+// Request: record {method, path, query, headers, body, json, bad_json, params, state}
+
+fun _parse_query(str: text) -> map {
+    map: query = mapping.create()
+    for pair in string.split(text, "&") {
+        if pair != "" {
+            str: key = pair
+            str: value = ""
+            int: sep = string.find(pair, "=")
+            if sep >= 0 {
+                key = string.slice(pair, 0, sep)
+                value = string.slice(pair, sep + 1, string.length(pair))
+            }
+            mapping.put(query, net.url_decode(key), net.url_decode(value))
+        }
+    }
+    return query
+}
+
+fun _make_request(str: method, str: target, str: body = "", map: headers = null) -> record {
+    str: path = target
+    str: query = ""
+    int: sep = string.find(target, "?")
+    if sep >= 0 {
+        path = string.slice(target, 0, sep)
+        query = string.slice(target, sep + 1, string.length(target))
+    }
+
+    map: lowered = _lowercase_keys(headers)
+    map: parsed = mapping.create()
+    mapping.put(parsed, "json", null)
+    bool: bad_json = false
+    if body != "" {
+        bool: declared = _header_contains(lowered, "content-type", "json")
+        if declared or not mapping.has(lowered, "content-type") {
+            try {
+                mapping.put(parsed, "json", json.parse(body))
+            } catch e {
+                bad_json = declared
+            }
+        }
+    }
+
+    return {
+        method: string.upper(method),
+        path: path,
+        query: _parse_query(query),
+        headers: lowered,
+        body: body,
+        json: mapping.get(parsed, "json"),
+        bad_json: bad_json,
+        params: mapping.create(),
+        state: mapping.create()
+    }
+}

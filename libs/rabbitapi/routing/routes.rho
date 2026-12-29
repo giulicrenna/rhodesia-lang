@@ -1,0 +1,214 @@
+// Registro de rutas, routers y decoradores por método HTTP. Todo lo que está mal
+// declarado falla al registrar, no al atender.
+
+arr: _routes = array.create(0)
+
+// Agrupa rutas bajo un prefijo y un tag de /docs:
+//   map: users = router(prefix: "/users", tags: "users")
+//   @get("/{user_id}", router: users)
+fun router(str: prefix = "", map: tags = null) -> map {
+    if prefix != "" {
+        if string.startswith(prefix, "/") == 0 or string.endswith(prefix, "/") == 1 {
+            throw string.concat("router(): prefix must start with '/' and not end with it: '", prefix, "'")
+        }
+    }
+    map: group = mapping.create()
+    mapping.put(group, "__router__", true)
+    mapping.put(group, "prefix", prefix)
+    mapping.put(group, "tags", _tag_list(tags))
+    return group
+}
+
+// Un str, o una lista o set de str
+fun _tag_list(map: tags) -> arr {
+    arr: list = array.create(0)
+    str: kind = json.type_of(tags)
+    if kind == "null" {
+        return list
+    }
+    if kind == "string" {
+        array.push(list, tags)
+        return list
+    }
+    if kind != "array" {
+        throw "tags: expected a str or a list of str"
+    }
+    for tag in json.parse(json.stringify(tags)) {
+        if json.type_of(tag) != "string" {
+            throw "tags: expected a str or a list of str"
+        }
+        array.push(list, tag)
+    }
+    return list
+}
+
+fun _require_model(map: value, str: context) -> void {
+    if json.type_of(value) == "null" {
+        return
+    }
+    if not _is_model(value) {
+        throw string.concat(context, ": expected a model() or list_of()")
+    }
+}
+
+fun _check_handler(record: target, arr: segments, map: body) -> void {
+    str: name = string.concat(target.name, "()")
+    map: in_path = mapping.create()
+    for segment in segments {
+        if _is_param(segment) {
+            str: param_name = string.slice(segment, 1, string.length(segment) - 1)
+            if param_name == "" or mapping.has(in_path, param_name) {
+                throw string.concat(name, ": empty or repeated path parameter ", segment)
+            }
+            mapping.put(in_path, param_name, true)
+        }
+    }
+    for param in target.params {
+        if not _one_of("int,float64,str,string,bool,map,arr,record", param.type) {
+            throw string.concat(name, ": parameter type '", param.type, "' is not supported")
+        }
+        if mapping.has(in_path, param.name) and _one_of("map,arr,record", param.type) {
+            throw string.concat(name, ": path parameter '", param.name, "' cannot be ", param.type)
+        }
+        if json.type_of(body) != "null" and _one_of("map,arr", param.type) {
+            str: wanted = "map"
+            if mapping.get(body, "kind") == "list" {
+                wanted = "arr"
+            }
+            if param.type != wanted {
+                throw string.concat(name, ": parameter '", param.name, "' must be ", wanted, " for this body model")
+            }
+        }
+    }
+}
+
+fun _same_shape(arr: left, arr: right) -> bool {
+    if array.size(left) != array.size(right) {
+        return false
+    }
+    int: i = 0
+    while i < array.size(left) {
+        if _is_param(left[i]) != _is_param(right[i]) {
+            return false
+        }
+        if not _is_param(left[i]) {
+            if left[i] != right[i] {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fun _name_from(map: refs, str: key, str: fallback) -> str {
+    if mapping.has(refs, key) {
+        return mapping.get(refs, key)
+    }
+    return fallback
+}
+
+fun route(record: target, str: method, str: path, map: body = null, int: status = 200,
+          map: response_model = null, map: router = null, map: tags = null) -> void {
+    str: name = string.concat(target.name, "()")
+    str: verb = string.upper(method)
+    if not _one_of("GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS", verb) {
+        throw string.concat(name, ": unsupported method '", method, "'")
+    }
+    if status < 100 or status > 599 {
+        throw string.concat(name, ": invalid status ", string.from(status))
+    }
+    if string.startswith(path, "/") == 0 {
+        throw string.concat(name, ": path must start with '/': '", path, "'")
+    }
+    _require_model(body, string.concat(name, ": body"))
+    _require_model(response_model, string.concat(name, ": response_model"))
+    if status == 204 and json.type_of(response_model) != "null" {
+        throw string.concat(name, ": a 204 response has no body for response_model")
+    }
+
+    str: full = path
+    arr: labels = array.create(0)
+    if json.type_of(router) != "null" {
+        if json.type_of(router) != "object" or not mapping.has(_to_map(router), "__router__") {
+            throw string.concat(name, ": router must be created with router()")
+        }
+        str: prefix = mapping.get(router, "prefix")
+        full = string.concat(prefix, path)
+        if path == "/" and prefix != "" {
+            full = prefix
+        }
+        for tag in mapping.get(router, "tags") {
+            array.push(labels, tag)
+        }
+    }
+    for tag in _tag_list(tags) {
+        array.push(labels, tag)
+    }
+
+    arr: segments = _segments(full)
+    _check_handler(target, segments, body)
+    for other in _routes {
+        if other.method == verb and _same_shape(other.segments, segments) {
+            throw string.concat(name, ": ", verb, " ", full, " is already registered")
+        }
+    }
+
+    int: path_params = 0
+    for segment in segments {
+        if _is_param(segment) {
+            path_params = path_params + 1
+        }
+    }
+    // Nombres de los modelos en /openapi.json: los de las variables usadas
+    map: refs = _to_map(target.refs)
+    array.push(_routes, {
+        method: verb,
+        path: full,
+        segments: segments,
+        path_params: path_params,
+        target: target,
+        model: body,
+        model_name: _name_from(refs, "body", string.concat(target.name, "_body")),
+        response_model: response_model,
+        response_name: _name_from(refs, "response_model", string.concat(target.name, "_response")),
+        status: status,
+        tags: labels
+    })
+}
+
+fun get(record: target, str: path, int: status = 200, map: response_model = null,
+        map: router = null, map: tags = null) -> void {
+    route(target, "GET", path, status: status, response_model: response_model, router: router, tags: tags)
+}
+
+fun post(record: target, str: path, map: body = null, int: status = 200,
+         map: response_model = null, map: router = null, map: tags = null) -> void {
+    route(target, "POST", path, body: body, status: status, response_model: response_model,
+          router: router, tags: tags)
+}
+
+fun put(record: target, str: path, map: body = null, int: status = 200,
+        map: response_model = null, map: router = null, map: tags = null) -> void {
+    route(target, "PUT", path, body: body, status: status, response_model: response_model,
+          router: router, tags: tags)
+}
+
+fun patch(record: target, str: path, map: body = null, int: status = 200,
+          map: response_model = null, map: router = null, map: tags = null) -> void {
+    route(target, "PATCH", path, body: body, status: status, response_model: response_model,
+          router: router, tags: tags)
+}
+
+fun delete(record: target, str: path, int: status = 200, map: response_model = null,
+           map: router = null, map: tags = null) -> void {
+    route(target, "DELETE", path, status: status, response_model: response_model, router: router, tags: tags)
+}
+
+fun head(record: target, str: path, map: router = null, map: tags = null) -> void {
+    route(target, "HEAD", path, router: router, tags: tags)
+}
+
+fun options(record: target, str: path, map: router = null, map: tags = null) -> void {
+    route(target, "OPTIONS", path, router: router, tags: tags)
+}

@@ -1,0 +1,100 @@
+// Coincidencia entre el path del request y las rutas registradas.
+
+fun _segments(str: path) -> arr {
+    arr: segments = array.create(0)
+    for part in string.split(path, "/") {
+        if part != "" {
+            array.push(segments, part)
+        }
+    }
+    return segments
+}
+
+fun _is_param(str: segment) -> bool {
+    if string.startswith(segment, "{") == 1 {
+        return string.endswith(segment, "}") == 1
+    }
+    return false
+}
+
+fun _path_matches(arr: pattern, arr: segments) -> bool {
+    if array.size(pattern) != array.size(segments) {
+        return false
+    }
+    int: i = 0
+    while i < array.size(pattern) {
+        if not _is_param(pattern[i]) {
+            if pattern[i] != segments[i] {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fun _fill_params(map: params, arr: pattern, arr: segments) -> void {
+    int: i = 0
+    while i < array.size(pattern) {
+        str: part = pattern[i]
+        if _is_param(part) {
+            str: name = string.slice(part, 1, string.length(part) - 1)
+            mapping.put(params, name, net.url_decode(segments[i], false))
+        }
+        i = i + 1
+    }
+}
+
+// Entre las rutas que coinciden gana la de menos parámetros, así "/users/me"
+// tiene prioridad sobre "/users/{id}".
+fun _keep_most_specific(map: best, str: slot, record: candidate) -> void {
+    if mapping.has(best, slot) {
+        record: current = mapping.get(best, slot)
+        if candidate.path_params >= current.path_params {
+            return
+        }
+    }
+    mapping.put(best, slot, candidate)
+}
+
+fun _find_route(str: method, arr: segments) -> record {
+    map: allowed = mapping.create()
+    map: best = mapping.create()
+    for candidate in _routes {
+        if _path_matches(candidate.segments, segments) {
+            mapping.put(allowed, candidate.method, true)
+            if candidate.method == method {
+                _keep_most_specific(best, "route", candidate)
+            }
+            if candidate.method == "GET" {
+                if method == "HEAD" {
+                    _keep_most_specific(best, "fallback", candidate)
+                }
+            }
+        }
+    }
+    if not mapping.has(best, "route") {
+        if mapping.has(best, "fallback") {
+            mapping.put(best, "route", mapping.get(best, "fallback"))
+        }
+    }
+    return {best: best, allowed: allowed}
+}
+
+fun _allow_header(map: allowed) -> map {
+    if mapping.has(allowed, "GET") {
+        mapping.put(allowed, "HEAD", true)
+    }
+    mapping.put(allowed, "OPTIONS", true)
+
+    str: list = ""
+    for method in mapping.keys(allowed) {
+        if list != "" {
+            list = string.concat(list, ", ")
+        }
+        list = string.concat(list, method)
+    }
+    map: headers = mapping.create()
+    mapping.put(headers, "Allow", list)
+    return headers
+}

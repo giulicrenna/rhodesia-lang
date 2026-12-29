@@ -1,0 +1,19 @@
+// Probar las rutas sin levantar el servidor, como el TestClient de FastAPI.
+//
+//   rhodesia examples/13_rabbitapi/08_testing.rho
+
+include rabbitapi
+
+@get("/items/{item_id}")
+fun read_item(int: item_id) -> map {
+    return {item_id: item_id}
+}
+
+record: ok = test_request("GET", "/items/42")
+println(ok.status, " ", ok.body)
+
+record: invalid = test_request("GET", "/items/abc")
+println(invalid.status, " ", invalid.body)
+
+record: missing = test_request("GET", "/nothing")
+println(missing.status, " ", missing.body)

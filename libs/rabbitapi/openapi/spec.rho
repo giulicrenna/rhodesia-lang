@@ -1,0 +1,259 @@
+// Documento OpenAPI 3.0 generado a partir de las rutas registradas.
+
+fun _json_type(str: kind) -> str {
+    map: types = mapping.create()
+    mapping.put(types, "int", "integer")
+    mapping.put(types, "float", "number")
+    mapping.put(types, "float64", "number")
+    mapping.put(types, "bool", "boolean")
+    mapping.put(types, "str", "string")
+    mapping.put(types, "string", "string")
+    mapping.put(types, "map", "object")
+    mapping.put(types, "arr", "array")
+    return mapping.get(types, kind)
+}
+
+fun _type_schema(str: kind) -> map {
+    map: schema = mapping.create()
+    mapping.put(schema, "type", _json_type(kind))
+    if kind == "arr" {
+        mapping.put(schema, "items", mapping.create())
+    }
+    return schema
+}
+
+fun _ref(str: name) -> map {
+    map: schema = mapping.create()
+    mapping.put(schema, "$ref", string.concat("#/components/schemas/", name))
+    return schema
+}
+
+// Dos modelos distintos con el mismo nombre no pueden compartir entrada
+fun _register(map: schemas, str: name, map: schema) -> str {
+    str: unique = name
+    int: suffix = 2
+    while mapping.has(schemas, unique) == 1 {
+        if json.stringify(mapping.get(schemas, unique)) == json.stringify(schema) {
+            return unique
+        }
+        unique = string.concat(name, "_", string.from(suffix))
+        suffix = suffix + 1
+    }
+    mapping.put(schemas, unique, schema)
+    return unique
+}
+
+// Los modelos van a components.schemas; hint los nombra si no traen name.
+fun _schema(map: spec, str: hint, map: schemas) -> map {
+    str: kind = mapping.get(spec, "kind")
+    if kind == "model" {
+        str: name = mapping.get(spec, "name")
+        if name == "" {
+            name = hint
+        }
+        map: object = _object_schema(mapping.get(spec, "fields"), name, schemas)
+        return _ref(_register(schemas, name, object))
+    }
+
+    map: schema = mapping.create()
+    if kind == "list" {
+        schema = _type_schema("arr")
+        mapping.put(schema, "items", _schema(mapping.get(spec, "items"), hint, schemas))
+    } else {
+        schema = _type_schema(kind)
+    }
+
+    map: keywords = mapping.create()
+    mapping.put(keywords, "ge", "minimum")
+    mapping.put(keywords, "le", "maximum")
+    mapping.put(keywords, "choices", "enum")
+    mapping.put(keywords, "min_length", "minLength")
+    mapping.put(keywords, "max_length", "maxLength")
+    if kind == "arr" or kind == "list" {
+        mapping.put(keywords, "min_length", "minItems")
+        mapping.put(keywords, "max_length", "maxItems")
+    }
+    for rule in mapping.keys(keywords) {
+        if mapping.has(spec, rule) {
+            mapping.put(schema, mapping.get(keywords, rule), mapping.get(spec, rule))
+        }
+    }
+    return schema
+}
+
+fun _object_schema(map: fields, str: name, map: schemas) -> map {
+    map: properties = mapping.create()
+    arr: required = array.create(0)
+
+    for field_name in mapping.keys(fields) {
+        map: spec = mapping.get(fields, field_name)
+        map: property = _schema(spec, string.concat(name, "_", field_name), schemas)
+        // OpenAPI 3.0 ignora lo que acompañe a un $ref
+        if not mapping.has(property, "$ref") {
+            if mapping.has(spec, "default") {
+                mapping.put(property, "default", mapping.get(spec, "default"))
+            } else if not mapping.get(spec, "required") {
+                mapping.put(property, "nullable", true)
+            }
+        }
+        mapping.put(properties, field_name, property)
+        if mapping.get(spec, "required") {
+            array.push(required, field_name)
+        }
+    }
+
+    map: schema = _type_schema("map")
+    mapping.put(schema, "properties", properties)
+    // OpenAPI 3.0 no admite una lista `required` vacía
+    if array.size(required) > 0 {
+        mapping.put(schema, "required", required)
+    }
+    return schema
+}
+
+fun _parameter(str: name, str: location, bool: required, map: schema) -> map {
+    map: parameter = mapping.create()
+    mapping.put(parameter, "name", name)
+    mapping.put(parameter, "in", location)
+    mapping.put(parameter, "required", required)
+    mapping.put(parameter, "schema", schema)
+    return parameter
+}
+
+fun _json_content(map: schema) -> map {
+    map: media = mapping.create()
+    mapping.put(media, "schema", schema)
+    map: content = mapping.create()
+    mapping.put(content, "application/json", media)
+    return content
+}
+
+fun _described(str: description) -> map {
+    map: response = mapping.create()
+    mapping.put(response, "description", description)
+    return response
+}
+
+fun _is_protected(str: path) -> bool {
+    for prefix in _auth_prefixes {
+        if string.startswith(path, prefix) == 1 {
+            return true
+        }
+    }
+    return false
+}
+
+// Misma clasificación de parámetros que hace _arguments al atender el request
+fun _operation(record: entry, map: schemas) -> map {
+    record: target = entry.target
+    map: in_path = mapping.create()
+    for segment in entry.segments {
+        if _is_param(segment) {
+            mapping.put(in_path, string.slice(segment, 1, string.length(segment) - 1), false)
+        }
+    }
+
+    arr: parameters = array.create(0)
+    map: body = mapping.create()
+    for param in target.params {
+        if mapping.has(in_path, param.name) {
+            array.push(parameters, _parameter(param.name, "path", true, _type_schema(param.type)))
+            mapping.put(in_path, param.name, true)
+        } else if _one_of("map,arr", param.type) {
+            mapping.put(body, "required", true)
+            mapping.put(body, "content", _json_content(_type_schema(param.type)))
+        } else if param.type != "record" {
+            map: schema = _type_schema(param.type)
+            if json.type_of(param.default) != "null" {
+                mapping.put(schema, "default", param.default)
+            }
+            array.push(parameters, _parameter(param.name, "query", param.required, schema))
+        }
+    }
+    // El modelo se valida aunque el handler no reciba el body como parámetro
+    if json.type_of(entry.model) != "null" {
+        mapping.put(body, "required", true)
+        mapping.put(body, "content", _json_content(_schema(entry.model, entry.model_name, schemas)))
+    }
+    // Parámetros del path que el handler no recibe
+    for name in mapping.keys(in_path) {
+        if not mapping.get(in_path, name) {
+            array.push(parameters, _parameter(name, "path", true, _type_schema("str")))
+        }
+    }
+
+    map: responses = mapping.create()
+    map: success = _described("Successful Response")
+    if json.type_of(entry.response_model) != "null" {
+        map: schema = _schema(entry.response_model, entry.response_name, schemas)
+        mapping.put(success, "content", _json_content(schema))
+    }
+    mapping.put(responses, string.from(entry.status), success)
+
+    map: operation = mapping.create()
+    mapping.put(operation, "operationId", string.concat(target.name, "_", string.lower(entry.method)))
+    mapping.put(operation, "summary", string.replace(target.name, "_", " "))
+    if array.size(entry.tags) > 0 {
+        mapping.put(operation, "tags", entry.tags)
+    }
+    if array.size(parameters) > 0 {
+        mapping.put(operation, "parameters", parameters)
+    }
+    if not mapping.isempty(body) {
+        mapping.put(operation, "requestBody", body)
+    }
+    if array.size(parameters) > 0 or not mapping.isempty(body) {
+        mapping.put(responses, "422", _described("Validation Error"))
+    }
+    if _is_protected(entry.path) {
+        map: requirement = mapping.create()
+        mapping.put(requirement, "bearerAuth", array.create(0))
+        arr: security = array.create(0)
+        array.push(security, requirement)
+        mapping.put(operation, "security", security)
+    }
+    mapping.put(operation, "responses", responses)
+    return operation
+}
+
+fun _openapi() -> map {
+    map: paths = mapping.create()
+    map: schemas = mapping.create()
+    for entry in _routes {
+        if not mapping.has(paths, entry.path) {
+            mapping.put(paths, entry.path, mapping.create())
+        }
+        map: item = mapping.get(paths, entry.path)
+        str: method = string.lower(entry.method)
+        // La primera ruta registrada es la que atiende
+        if not mapping.has(item, method) {
+            mapping.put(item, method, _operation(entry, schemas))
+        }
+    }
+
+    map: info = mapping.create()
+    mapping.put(info, "title", _api_info["title"])
+    mapping.put(info, "version", _api_info["version"])
+    mapping.put(info, "description", _api_info["description"])
+
+    map: document = mapping.create()
+    mapping.put(document, "openapi", "3.0.3")
+    mapping.put(document, "info", info)
+    mapping.put(document, "paths", paths)
+    map: components = mapping.create()
+    if not mapping.isempty(schemas) {
+        mapping.put(components, "schemas", schemas)
+    }
+    if array.size(_auth_prefixes) > 0 {
+        map: scheme = mapping.create()
+        mapping.put(scheme, "type", "http")
+        mapping.put(scheme, "scheme", "bearer")
+        map: schemes = mapping.create()
+        mapping.put(schemes, "bearerAuth", scheme)
+        mapping.put(components, "securitySchemes", schemes)
+    }
+    if not mapping.isempty(components) {
+        mapping.put(document, "components", components)
+    }
+    return document
+}

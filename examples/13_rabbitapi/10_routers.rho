@@ -1,0 +1,36 @@
+// Routers: agrupar rutas bajo un prefijo y un tag de /docs.
+//
+//   rhodesia examples/13_rabbitapi/10_routers.rho
+//   curl http://localhost:8000/users
+//   curl http://localhost:8000/users/7
+//   curl http://localhost:8000/admin/stats -H "Authorization: Bearer secret"
+//
+// En http://localhost:8000/docs cada tag es una sección.
+
+include rabbitapi
+
+map: users = router(prefix: "/users", tags: "users")
+map: admin = router(prefix: "/admin", tags: "admin")
+
+// Todo lo que cuelga de /admin pide el token
+bearer_auth("secret", prefix: "/admin")
+
+// GET /users
+@get("/", router: users)
+fun list_users() -> map {
+    return {users: {"ana", "beto"}}
+}
+
+// GET /users/{user_id}
+@get("/{user_id}", router: users)
+fun read_user(int: user_id) -> map {
+    return {user_id: user_id}
+}
+
+// GET /admin/stats
+@get("/stats", router: admin)
+fun stats() -> map {
+    return {users: 2}
+}
+
+run(port: 8000)

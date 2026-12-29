@@ -1,0 +1,50 @@
+// Concurrencia y timeouts, todo en un solo programa.
+//
+//   rhodesia examples/13_rabbitapi/12_concurrency.rho
+//
+// Tres reportes de 1 s se atienden a la vez (tardan ~1 s, no 3) y mientras
+// tanto /ping responde. Las rutas se turnan solo cuando esperan la red o
+// datetime.sleep.
+
+include rabbitapi
+
+@get("/report")
+fun report() -> map {
+    datetime.sleep(1.0)     // como una consulta lenta
+    return {done: true}
+}
+
+@get("/ping")
+fun ping() -> map {
+    return {pong: true}
+}
+
+map: statuses = mapping.create()
+
+fun call_report(str: key) -> void {
+    record: res = fetch("GET", "http://127.0.0.1:8000/report")
+    mapping.put(statuses, key, res.status)
+}
+
+// El servidor corre en otro hilo y se detiene después de 5 requests.
+// timeout: segundos que tiene un cliente para mandar su request.
+thread.spawn(lambda() { run(port: 8000, max_requests: 5, timeout: 5) })
+datetime.sleep(0.2)
+
+float64: started = datetime.monotonic()
+thread.spawn(call_report, "a")
+thread.spawn(call_report, "b")
+thread.spawn(call_report, "c")
+datetime.sleep(0.1)
+
+println("ping mientras tanto:", fetch("GET", "http://127.0.0.1:8000/ping").body)
+
+// El cliente se cansa antes de que termine el reporte
+try {
+    fetch("GET", "http://127.0.0.1:8000/report", timeout: 0.3)
+} catch e {
+    println("fetch:", e)
+}
+
+thread.join()
+println("reportes:", statuses, "en", datetime.monotonic() - started, "segundos")

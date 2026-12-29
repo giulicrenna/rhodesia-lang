@@ -1,0 +1,164 @@
+// Modelos del body y de la respuesta:
+//
+//   map: Address = model({city: "str", zip: "str?"}, name: "Address")
+//
+//   map: User = model({
+//       name:  field("str", min_length: 2),
+//       age:   field("int", ge: 0, default: 18),
+//       home:  Address,
+//       work:  field(Address, required: false),
+//       tags:  list_of("str"),
+//       past:  field(list_of(Address), max_length: 3)
+//   })
+//
+// Tipos: str, int, float, bool, map, arr, otro modelo o list_of(...). El sufijo
+// "?" vuelve opcional a un tipo. Los campos que el modelo no declara se
+// descartan. Las definiciones inválidas fallan al cargar el programa.
+
+fun field(map: kind, map: required = null, map: default = null, map: ge = null,
+          map: le = null, map: min_length = null, map: max_length = null,
+          map: choices = null) -> map {
+    map: declared = mapping.create()
+    mapping.put(declared, "__field__", true)
+    mapping.put(declared, "kind", kind)
+    _put_if_set(declared, "required", required)
+    _put_if_set(declared, "default", default)
+    _put_if_set(declared, "ge", ge)
+    _put_if_set(declared, "le", le)
+    _put_if_set(declared, "min_length", min_length)
+    _put_if_set(declared, "max_length", max_length)
+    _put_if_set(declared, "choices", choices)
+    return declared
+}
+
+// name: nombre en /docs cuando el modelo va dentro de otro
+fun model(record: fields, str: name = "") -> map {
+    // El viaje por JSON convierte el record en un map recorrible
+    map: declared = _to_map(fields)
+    map: parsed = mapping.create()
+    for key in mapping.keys(declared) {
+        mapping.put(parsed, key, _spec_of(mapping.get(declared, key), string.concat("model field '", key, "'")))
+    }
+    map: spec = _new_spec("model", true)
+    mapping.put(spec, "__model__", true)
+    mapping.put(spec, "fields", parsed)
+    mapping.put(spec, "name", name)
+    return spec
+}
+
+fun list_of(map: item) -> map {
+    map: spec = _new_spec("list", true)
+    mapping.put(spec, "__list__", true)
+    mapping.put(spec, "items", _spec_of(item, "list_of()"))
+    return spec
+}
+
+fun _put_if_set(map: target, str: key, map: value) -> void {
+    if json.type_of(value) != "null" {
+        mapping.put(target, key, value)
+    }
+}
+
+fun _new_spec(str: kind, bool: required) -> map {
+    map: spec = mapping.create()
+    mapping.put(spec, "kind", kind)
+    mapping.put(spec, "required", required)
+    return spec
+}
+
+fun _is_model(map: value) -> bool {
+    if json.type_of(value) != "object" {
+        return false
+    }
+    // value puede ser un record suelto, que mapping.has no acepta
+    map: data = _to_map(value)
+    if mapping.has(data, "__model__") {
+        return true
+    }
+    return mapping.has(data, "__list__") == 1
+}
+
+// Forma única de todo tipo declarado: {kind, required, ...}
+fun _spec_of(map: declared, str: context) -> map {
+    if json.type_of(declared) == "string" {
+        str: base = declared
+        bool: required = true
+        if string.endswith(base, "?") == 1 {
+            base = string.slice(base, 0, string.length(base) - 1)
+            required = false
+        }
+        if not _one_of("str,int,float,bool,map,arr", base) {
+            throw string.concat(context, ": unknown type '", base, "'")
+        }
+        return _new_spec(base, required)
+    }
+    if json.type_of(declared) == "object" {
+        map: data = _to_map(declared)
+        if mapping.has(data, "__field__") {
+            return _field_spec(data, context)
+        }
+        if _is_model(data) {
+            return data
+        }
+    }
+    throw string.concat(context, ": expected a type name, a model() or list_of()")
+}
+
+fun _field_spec(map: declared, str: context) -> map {
+    map: spec = _spec_of(mapping.get(declared, "kind"), context)
+    str: kind = mapping.get(spec, "kind")
+    map: rules = _rule_kinds()
+    for rule in mapping.keys(rules) {
+        if mapping.has(declared, rule) {
+            if not _one_of(mapping.get(rules, rule), kind) {
+                throw string.concat(context, ": ", rule, " does not apply to ", kind)
+            }
+            _check_limit(rule, mapping.get(declared, rule), context)
+            mapping.put(spec, rule, mapping.get(declared, rule))
+        }
+    }
+    if mapping.has(declared, "required") {
+        mapping.put(spec, "required", mapping.get(declared, "required"))
+    }
+    if mapping.has(declared, "default") {
+        arr: clean = array.create(0)
+        arr: errors = array.create(0)
+        _check(_location("default"), spec, mapping.get(declared, "default"), clean, errors)
+        if array.size(errors) > 0 {
+            throw string.concat(context, ": invalid default ", json.stringify(errors))
+        }
+        mapping.put(spec, "default", mapping.get(declared, "default"))
+        mapping.put(spec, "required", false)
+    }
+    return spec
+}
+
+// Regla -> tipos a los que se aplica
+fun _rule_kinds() -> map {
+    map: rules = mapping.create()
+    mapping.put(rules, "ge", "int,float")
+    mapping.put(rules, "le", "int,float")
+    mapping.put(rules, "min_length", "str,arr,list")
+    mapping.put(rules, "max_length", "str,arr,list")
+    mapping.put(rules, "choices", "str,int,float,bool")
+    return rules
+}
+
+fun _check_limit(str: rule, map: limit, str: context) -> void {
+    str: actual = json.type_of(limit)
+    bool: valid = false
+    if rule == "choices" {
+        if actual == "array" {
+            map: holder = mapping.create()
+            mapping.put(holder, "items", json.parse(json.stringify(limit)))
+            valid = array.size(mapping.get(holder, "items")) > 0
+        }
+    } else if rule == "ge" or rule == "le" {
+        valid = _one_of("int,float", actual)
+    } else if actual == "int" {
+        valid = limit >= 0
+    }
+    if not valid {
+        throw string.concat(context, ": invalid value for ", rule, ": ", json.stringify(limit))
+    }
+}

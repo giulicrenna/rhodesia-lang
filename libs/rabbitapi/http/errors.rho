@@ -1,0 +1,25 @@
+// Errores: throw http_error(404, "User not found")
+
+fun http_error(int: status, map: detail, map: headers = null) -> record {
+    if status < 100 or status > 599 {
+        throw string.concat("http_error(): invalid status ", string.from(status))
+    }
+    return {__http_error__: true, status: status, detail: detail, headers: headers}
+}
+
+fun _error_response(int: status, map: detail, map: headers = null) -> record {
+    map: content = mapping.create()
+    mapping.put(content, "detail", detail)
+    return json_response(content, status: status, headers: headers)
+}
+
+// Cualquier cosa lanzada que no sea un http_error es un 500
+fun _from_exception(map: cause, record: req) -> record {
+    if json.type_of(cause) == "object" {
+        if string.startswith(json.stringify(cause), "{\"__http_error__\":") == 1 {
+            return _error_response(cause.status, cause.detail, headers: cause.headers)
+        }
+    }
+    _log("ERROR", string.concat(req.method, " ", req.path, ":"), cause)
+    return _error_response(500, "Internal Server Error")
+}

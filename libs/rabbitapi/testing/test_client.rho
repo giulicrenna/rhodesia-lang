@@ -1,0 +1,12 @@
+// Las mismas rutas sin abrir un socket.
+
+fun test_request(str: method, str: path, map: data = null, map: headers = null) -> record {
+    map: sent = _header_map(headers)
+    str: payload = _encode_body(data, sent)
+    record: res = _handle(_make_request(method, path, payload, sent))
+    str: body = res.body
+    if string.upper(method) == "HEAD" {
+        body = ""
+    }
+    return _result(res.status, res.headers, body)
+}

@@ -1,0 +1,37 @@
+// Modelos anidados, listas y response_model.
+//
+//   rhodesia examples/13_rabbitapi/11_models.rho
+//   curl -X POST http://localhost:8000/users -H "Content-Type: application/json" \
+//        -d '{"name":"Ana","password":"secreto123","addresses":[{"city":"Salta"}]}'
+//
+// La respuesta no incluye password: UserOut no lo declara.
+// Con {"addresses":[{}]} el error señala body.addresses.0.city
+
+include rabbitapi
+
+map: Address = model({city: "str", zip: "str?"}, name: "Address")
+
+map: UserIn = model({
+    name:      field("str", min_length: 2),
+    password:  field("str", min_length: 8),
+    addresses: field(list_of(Address), min_length: 1),
+    tags:      field(list_of("str"), required: false)
+})
+
+map: UserOut = model({name: "str", addresses: list_of(Address)})
+
+arr: users = array.create(0)
+
+// El handler devuelve todo; response_model deja solo lo de UserOut
+@post("/users", body: UserIn, response_model: UserOut, status: 201)
+fun create_user(map: user) -> map {
+    array.push(users, user)
+    return user
+}
+
+@get("/users", response_model: list_of(UserOut))
+fun list_users() -> arr {
+    return users
+}
+
+run(port: 8000)

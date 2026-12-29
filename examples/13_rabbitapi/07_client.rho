@@ -1,0 +1,23 @@
+// Consumir una API. Requiere 06_crud.rho corriendo.
+
+include rabbitapi
+
+str: url = "http://127.0.0.1:8000/users"
+
+record: created = fetch("POST", url, data: {name: "Ana", age: 30})
+println(created.status, " ", created.body)
+
+map: user = created.json
+str: user_url = string.concat(url, "/", string.from(user["id"]))
+
+record: updated = fetch("PUT", user_url, data: {name: "Ana María", age: 31})
+println(updated.status, " ", updated.body)
+
+record: listed = fetch("GET", url)
+println(listed.status, " ", listed.body)
+
+record: deleted = fetch("DELETE", user_url)
+println(deleted.status)
+
+record: missing = fetch("GET", user_url)
+println(missing.status, " ok=", missing.ok, " ", missing.body)

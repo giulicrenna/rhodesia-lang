@@ -1,0 +1,113 @@
+// Completa cada parámetro del handler según su nombre y tipo:
+//   nombre presente en el path          -> parámetro de path
+//   record                              -> el request
+//   map / arr                           -> el body JSON
+//   int / float64 / str / bool          -> query string
+// Con body: modelo, el body se valida aunque el handler solo pida el request.
+
+fun _json_number(str: raw) -> str {
+    try {
+        return json.type_of(json.parse(raw))
+    } catch e {
+        return "invalid"
+    }
+}
+
+// Convierte el texto de la URL al tipo declarado y lo agrega a args.
+fun _push_converted(arr: args, str: kind, str: raw, str: source, str: name, arr: errors) -> void {
+    try {
+        if kind == "int" {
+            // string.to_int aceptaría "12abc"
+            if _json_number(raw) != "int" {
+                throw "not an int"
+            }
+            array.push(args, string.to_int(raw))
+        } else if kind == "float64" {
+            if not _one_of("int,float", _json_number(raw)) {
+                throw "not a number"
+            }
+            array.push(args, string.to_float(raw))
+        } else if kind == "bool" {
+            str: flag = string.lower(raw)
+            if _one_of("true,1,yes,on", flag) {
+                array.push(args, true)
+            } else if _one_of("false,0,no,off", flag) {
+                array.push(args, false)
+            } else {
+                throw "not a bool"
+            }
+        } else {
+            array.push(args, raw)
+        }
+    } catch e {
+        _add_error(errors, _location(source, name), string.concat("value is not a valid ", kind))
+        array.push(args, null)
+    }
+}
+
+// El request que ve el handler: req.json ya validado y sin campos de más
+fun _with_body(record: req, map: body) -> record {
+    if not mapping.has(body, "value") {
+        return req
+    }
+    return {
+        method: req.method,
+        path: req.path,
+        query: req.query,
+        headers: req.headers,
+        body: req.body,
+        json: mapping.get(body, "value"),
+        bad_json: req.bad_json,
+        params: req.params,
+        state: req.state
+    }
+}
+
+fun _push_body(arr: args, map: body, record: req, str: kind, arr: errors) -> void {
+    if mapping.has(body, "value") {
+        array.push(args, mapping.get(body, "value"))
+        return
+    }
+    str: expected = _json_kind(kind)
+    if json.type_of(req.json) != expected {
+        _add_error(errors, _location("body"), string.concat("body must be a JSON ", expected))
+    }
+    array.push(args, req.json)
+}
+
+fun _arguments(record: matched, record: req) -> arr {
+    arr: args = array.create(0)
+    arr: errors = array.create(0)
+    map: path = req.params
+    map: query = req.query
+    record: target = matched.target
+
+    map: body = mapping.create()
+    if json.type_of(matched.model) != "null" {
+        arr: clean = array.create(0)
+        _check(_location("body"), matched.model, req.json, clean, errors)
+        mapping.put(body, "value", clean[0])
+    }
+
+    for param in target.params {
+        if mapping.has(path, param.name) {
+            _push_converted(args, param.type, mapping.get(path, param.name), "path", param.name, errors)
+        } else if param.type == "record" {
+            array.push(args, _with_body(req, body))
+        } else if _one_of("map,arr", param.type) {
+            _push_body(args, body, req, param.type, errors)
+        } else if mapping.has(query, param.name) {
+            _push_converted(args, param.type, mapping.get(query, param.name), "query", param.name, errors)
+        } else if param.required {
+            _add_error(errors, _location("query", param.name), "field required")
+            array.push(args, null)
+        } else {
+            array.push(args, param.default)
+        }
+    }
+
+    if array.size(errors) > 0 {
+        throw http_error(422, errors)
+    }
+    return args
+}

@@ -1,0 +1,24 @@
+// Parámetros de path y de query, convertidos según el tipo declarado.
+//
+//   curl http://localhost:8000/items/5
+//     -> {"item_id":5,"limit":10,"q":""}
+//   curl "http://localhost:8000/items/5?q=abc&limit=3"
+//     -> {"item_id":5,"limit":3,"q":"abc"}
+//   curl http://localhost:8000/items/abc
+//     -> 422, "value is not a valid int"
+//   curl http://localhost:8000/search
+//     -> 422, "term" es obligatorio porque no tiene valor por defecto
+
+include rabbitapi
+
+@get("/items/{item_id}")
+fun read_item(int: item_id, str: q = "", int: limit = 10) -> map {
+    return {item_id: item_id, q: q, limit: limit}
+}
+
+@get("/search")
+fun search(str: term, bool: exact = false) -> map {
+    return {term: term, exact: exact}
+}
+
+run(port: 8000)

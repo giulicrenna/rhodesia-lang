@@ -1,0 +1,40 @@
+// Errores y respuestas que no son JSON.
+//
+//   curl -i http://localhost:8000/users/1       -> 200
+//   curl -i http://localhost:8000/users/99      -> 404 {"detail":"User not found"}
+//   curl -i http://localhost:8000/plain         -> texto
+//   curl -i http://localhost:8000/page          -> HTML
+//   curl -i http://localhost:8000/old           -> 307 a /plain
+//   curl -i http://localhost:8000/custom        -> header propio
+
+include rabbitapi
+
+@get("/users/{user_id}")
+fun read_user(int: user_id) -> map {
+    if user_id != 1 {
+        throw http_error(404, "User not found")
+    }
+    return {id: 1, name: "Ana"}
+}
+
+@get("/plain")
+fun plain() -> record {
+    return text_response("hola")
+}
+
+@get("/page")
+fun page() -> record {
+    return html_response("<h1>Hola</h1>")
+}
+
+@get("/old")
+fun old() -> record {
+    return redirect("/plain")
+}
+
+@get("/custom")
+fun custom() -> record {
+    return json_response({ok: true}, status: 202, headers: {XRequestId: "abc"})
+}
+
+run(port: 8000)

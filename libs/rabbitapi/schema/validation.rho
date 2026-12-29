@@ -1,0 +1,149 @@
+// Validación de un valor contra un modelo. Los errores usan el formato de
+// FastAPI: {loc: ["body", "tags", 0], msg: "..."}
+
+fun _location(str: source, str: name = "") -> arr {
+    arr: path = array.create(0)
+    array.push(path, source)
+    if name != "" {
+        array.push(path, name)
+    }
+    return path
+}
+
+fun _child(arr: loc, map: part) -> arr {
+    arr: path = array.create(0)
+    for step in loc {
+        array.push(path, step)
+    }
+    array.push(path, part)
+    return path
+}
+
+fun _add_error(arr: errors, arr: loc, str: message) -> void {
+    array.push(errors, {loc: loc, msg: message})
+}
+
+// Nombre JSON del tipo que pide cada kind
+fun _json_kind(str: kind) -> str {
+    if kind == "str" {
+        return "string"
+    }
+    if kind == "map" or kind == "model" {
+        return "object"
+    }
+    if kind == "arr" or kind == "list" {
+        return "array"
+    }
+    return kind
+}
+
+// Agrega a out exactamente un valor (el limpio) y suma los problemas a errors.
+fun _check(arr: loc, map: spec, map: value, arr: out, arr: errors) -> void {
+    str: kind = mapping.get(spec, "kind")
+    str: actual = json.type_of(value)
+    if actual == "null" {
+        if mapping.get(spec, "required") {
+            _add_error(errors, loc, "field required")
+        }
+        array.push(out, value)
+        return
+    }
+
+    bool: matches = actual == _json_kind(kind)
+    if kind == "float" and actual == "int" {
+        matches = true
+    }
+    if not matches {
+        str: expected = kind
+        if kind == "model" or kind == "list" {
+            expected = _json_kind(kind)
+        }
+        _add_error(errors, loc, string.concat("value is not a valid ", expected))
+        array.push(out, value)
+        return
+    }
+
+    for rule in mapping.keys(_rule_kinds()) {
+        if mapping.has(spec, rule) {
+            _check_rule(loc, kind, rule, mapping.get(spec, rule), value, errors)
+        }
+    }
+
+    if kind == "model" {
+        array.push(out, _check_fields(loc, mapping.get(spec, "fields"), value, errors))
+    } else if kind == "list" {
+        arr: items = array.create(0)
+        int: index = 0
+        for item in value {
+            _check(_child(loc, index), mapping.get(spec, "items"), item, items, errors)
+            index = index + 1
+        }
+        array.push(out, items)
+    } else {
+        array.push(out, value)
+    }
+}
+
+// Devuelve solo los campos declarados, con los defaults aplicados.
+fun _check_fields(arr: loc, map: fields, map: data, arr: errors) -> map {
+    map: clean = mapping.create()
+    for name in mapping.keys(fields) {
+        map: spec = mapping.get(fields, name)
+        if mapping.has(data, name) {
+            arr: out = array.create(0)
+            _check(_child(loc, name), spec, mapping.get(data, name), out, errors)
+            mapping.put(clean, name, out[0])
+        } else if mapping.has(spec, "default") {
+            // Copia: el handler puede modificarlo sin alterar el modelo
+            mapping.put(clean, name, json.parse(json.stringify(mapping.get(spec, "default"))))
+        } else if mapping.get(spec, "required") {
+            _add_error(errors, _child(loc, name), "field required")
+        }
+    }
+    return clean
+}
+
+fun _check_rule(arr: loc, str: kind, str: rule, map: limit, map: value, arr: errors) -> void {
+    str: problem = ""
+    if rule == "ge" {
+        if value < limit {
+            problem = "must be greater than or equal to "
+        }
+    } else if rule == "le" {
+        if value > limit {
+            problem = "must be less than or equal to "
+        }
+    } else if rule == "min_length" {
+        if _length_of(kind, value) < limit {
+            problem = "length must be at least "
+        }
+    } else if rule == "max_length" {
+        if _length_of(kind, value) > limit {
+            problem = "length must be at most "
+        }
+    } else if rule == "choices" {
+        if not _is_choice(limit, value) {
+            problem = "must be one of "
+        }
+    }
+    if problem != "" {
+        _add_error(errors, loc, string.concat(problem, json.stringify(limit)))
+    }
+}
+
+// Los strings se miden en bytes
+fun _length_of(str: kind, map: value) -> int {
+    if kind == "arr" or kind == "list" {
+        return array.size(value)
+    }
+    return string.length(value)
+}
+
+fun _is_choice(map: choices, map: value) -> bool {
+    for choice in choices {
+        if json.stringify(choice) == json.stringify(value) {
+            return true
+        }
+    }
+    return false
+}

@@ -1,0 +1,58 @@
+// /docs y /openapi.json. Swagger UI viene en static/ (swagger-ui-dist 5.36.0,
+// Apache-2.0), así que funciona sin internet. Son públicos: before y bearer_auth
+// no los protegen.
+
+str: _static_dir = string.concat(__dir__, "/static/")
+
+fun _asset_type(str: path) -> str {
+    if path == "/_rabbitapi/swagger-ui.css" {
+        return "text/css; charset=utf-8"
+    }
+    if path == "/_rabbitapi/swagger-ui-bundle.js" {
+        return "text/javascript; charset=utf-8"
+    }
+    return ""
+}
+
+fun _swagger_page() -> str {
+    return string.concat(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>", _api_info["title"], "</title>",
+        "<link rel='stylesheet' href='/_rabbitapi/swagger-ui.css'></head>",
+        "<body><div id='swagger-ui'></div>",
+        "<script src='/_rabbitapi/swagger-ui-bundle.js'></script>",
+        "<script>SwaggerUIBundle({url: '/openapi.json', dom_id: '#swagger-ui', validatorUrl: null})</script>",
+        "</body></html>")
+}
+
+fun _is_docs_request(record: req) -> bool {
+    str: docs_url = _api_info["docs_url"]
+    if docs_url == "" {
+        return false
+    }
+    if req.method != "GET" {
+        if req.method != "HEAD" {
+            return false
+        }
+    }
+    if req.path == docs_url {
+        return true
+    }
+    if req.path == "/openapi.json" {
+        return true
+    }
+    return _asset_type(req.path) != ""
+}
+
+fun _docs_response(record: req) -> record {
+    if req.path == "/openapi.json" {
+        return json_response(_openapi())
+    }
+    str: content_type = _asset_type(req.path)
+    if content_type != "" {
+        map: cache = mapping.create()
+        mapping.put(cache, "Cache-Control", "max-age=86400")
+        str: file = string.concat(_static_dir, string.replace(req.path, "/_rabbitapi/", ""))
+        return _response(200, io.read_file(file), content_type, headers: cache)
+    }
+    return html_response(_swagger_page())
+}

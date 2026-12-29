@@ -1,0 +1,21 @@
+// Datos de la API que se muestran en /docs.
+//
+//   api_info(title: "Tienda", version: "1.0.0")
+//   api_info(docs_url: "")                        // desactiva /docs
+
+map: _api_info = mapping.create()
+mapping.put(_api_info, "title", "RabbitAPI")
+mapping.put(_api_info, "version", "0.1.0")
+mapping.put(_api_info, "description", "")
+mapping.put(_api_info, "docs_url", "/docs")
+
+fun api_info(str: title = "RabbitAPI", str: version = "0.1.0", str: description = "",
+             str: docs_url = "/docs") -> void {
+    if docs_url != "" and string.startswith(docs_url, "/") == 0 {
+        throw string.concat("api_info(): docs_url must start with '/': '", docs_url, "'")
+    }
+    mapping.put(_api_info, "title", title)
+    mapping.put(_api_info, "version", version)
+    mapping.put(_api_info, "description", description)
+    mapping.put(_api_info, "docs_url", docs_url)
+}

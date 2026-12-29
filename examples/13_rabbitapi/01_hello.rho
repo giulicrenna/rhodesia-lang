@@ -1,0 +1,13 @@
+// La API más chica posible.
+//
+//   rhodesia examples/13_rabbitapi/01_hello.rho
+//   curl http://localhost:8000/          -> {"message":"Hello World"}
+
+include rabbitapi
+
+@get("/")
+fun root() -> map {
+    return {message: "Hello World"}
+}
+
+run(port: 8000)
