@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - run: cmake -S . -B build
+      - run: cmake --build build -j 4
+      - run: ctest --test-dir build --output-on-failure
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      # Same toolchain as the installer: MinGW with the Chocolatey Eigen package
+      - run: choco install eigen --version=3.4.0.20240224 -y --no-progress
+      - run: cmake -S . -B build -G "MinGW Makefiles" -DRHODESIA_NATIVE=OFF "-DEigen3_DIR=C:/ProgramData/chocolatey/lib/eigen/share/eigen3/cmake"
+      - run: cmake --build build -j 4
+      - run: ctest --test-dir build --output-on-failure
