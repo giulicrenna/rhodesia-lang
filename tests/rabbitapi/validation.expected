@@ -1,0 +1,16 @@
+POST /users 201 {"age":18,"home":{"city":"Salta"},"name":"Ana","past":[],"tags":["a"]}
+POST /users 422 {"detail":[{"loc":["body","age"],"msg":"must be greater than or equal to 0"},{"loc":["body","home","city"],"msg":"field required"},{"loc":["body","name"],"msg":"length must be at least 2"},{"loc":["body","past",0,"city"],"msg":"value is not a valid str"},{"loc":["body","tags"],"msg":"length must be at most 2"},{"loc":["body","tags",1],"msg":"value is not a valid str"}]}
+POST /users 422 {"detail":[{"loc":["body","home"],"msg":"value is not a valid object"},{"loc":["body","past"],"msg":"value is not a valid array"}]}
+POST /users 422 {"detail":[{"loc":["body"],"msg":"value is not a valid object"}]}
+POST /users 422 {"detail":[{"loc":["body"],"msg":"field required"}]}
+POST /users 400 {"detail":"Invalid JSON body"}
+POST /bulk 422 {"detail":[{"loc":["body",1,"home"],"msg":"field required"},{"loc":["body",1,"name"],"msg":"field required"},{"loc":["body",1,"past"],"msg":"field required"},{"loc":["body",1,"tags"],"msg":"field required"}]}
+PUT /raw 200 {"age":18,"home":{"city":"a"},"name":"Ana","past":[],"tags":[]}
+PUT /raw 422 {"detail":[{"loc":["body","home"],"msg":"field required"},{"loc":["body","name"],"msg":"field required"},{"loc":["body","past"],"msg":"field required"},{"loc":["body","tags"],"msg":"field required"}]}
+GET /secret 200 {"home":{"city":"Salta"},"name":"Ana"}
+GET /many 200 [{"home":{"city":"x"},"name":"a"}]
+<time> ERROR GET /broken: response does not match response_model: [{"loc":["response","home"],"msg":"field required"},{"loc":["response","name"],"msg":"value is not a valid str"}]
+GET /broken 500 {"detail":"Internal Server Error"}
+GET /types/7?ratio=2&flag=yes&q=hola 200 {"flag":true,"number":7,"q":"hola","ratio":2.0}
+GET /types/12abc?ratio=nan&flag=maybe 422 {"detail":[{"loc":["path","number"],"msg":"value is not a valid int"},{"loc":["query","ratio"],"msg":"value is not a valid float64"},{"loc":["query","flag"],"msg":"value is not a valid bool"}]}
+GET /types/1.5?ratio= 422 {"detail":[{"loc":["path","number"],"msg":"value is not a valid int"},{"loc":["query","ratio"],"msg":"value is not a valid float64"}]}

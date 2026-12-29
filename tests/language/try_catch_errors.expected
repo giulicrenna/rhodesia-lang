@@ -1,0 +1,14 @@
+type error in builtin : caught
+type error in operator : caught
+missing map key : caught
+pop empty arr : caught
+arr index : caught
+non scalar : caught
+division by zero : caught
+thrown value : caught
+direct: caught
+7
+3
+outer: caught
+end
+after loop: caught

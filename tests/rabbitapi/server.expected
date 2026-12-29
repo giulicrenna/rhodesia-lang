@@ -1,0 +1,7 @@
+RabbitAPI en http://localhost:8799
+Docs en http://localhost:8799/docs
+{"ok":true}
+{"a":200,"b":200,"c":200}
+1
+1 true
+servidor detenido

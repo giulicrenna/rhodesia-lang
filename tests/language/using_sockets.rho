@@ -1,0 +1,31 @@
+// `using` closes a socket as a socket, and never a file that happens to be open
+int: log = io.open("using_sockets.tmp", "w")
+int: seen = 0
+
+using net.udp_socket() as udp {
+    seen = udp
+}
+println("udp released: ", not net.close(seen))
+
+using net.socket("127.0.0.1", 9) as tcp {
+    seen = tcp
+}
+println("tcp released: ", not net.close(seen))
+
+// the handle comes from a function, not from a net.* call in the `using` line
+fun open_socket() -> int {
+    return net.udp_socket()
+}
+try {
+    using open_socket() as wrapped {
+        seen = wrapped
+        throw "boom"
+    }
+} catch e {
+    println("wrapped released: ", not net.close(seen))
+}
+
+io.write(log, "still open")
+io.close(log)
+println(io.read_file("using_sockets.tmp"))
+io.remove("using_sockets.tmp")

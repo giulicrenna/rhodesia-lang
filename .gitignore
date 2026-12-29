@@ -27,6 +27,7 @@ installer/windows/staging/
 installer/windows/Output/
 
 *.cmake
+!tests/run_case.cmake
 CMakeFiles
 *.dll
 .ninja_*

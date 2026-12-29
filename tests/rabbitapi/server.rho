@@ -1,0 +1,52 @@
+// Sockets reales: concurrencia, timeouts y cierre por max_requests.
+include rabbitapi
+
+@get("/slow")
+fun slow() -> map {
+    datetime.sleep(0.4)
+    return {ok: true}
+}
+
+// Solo puede responder si el servidor atiende /slow mientras tanto
+@get("/outer")
+fun outer() -> map {
+    record: inner = fetch("GET", "http://127.0.0.1:8799/slow", timeout: 5)
+    return inner.json
+}
+
+map: results = mapping.create()
+
+fun call(str: key) -> void {
+    record: res = fetch("GET", "http://127.0.0.1:8799/slow")
+    mapping.put(results, key, res.status)
+}
+
+thread.spawn(run, 8799, false, 6, 8, 1)
+datetime.sleep(0.3)
+
+println(fetch("GET", "http://127.0.0.1:8799/outer", timeout: 5).body)
+
+float64: started = datetime.monotonic()
+thread.spawn(call, "a")
+thread.spawn(call, "b")
+thread.spawn(call, "c")
+datetime.sleep(1.0)
+println(json.stringify(results))
+
+try {
+    fetch("GET", "http://127.0.0.1:8799/slow", timeout: 0.05)
+} catch e {
+    println(string.contains(e, "timeout after 0.05 s"))
+}
+
+// Un cliente que no termina de mandar el request se corta a los timeout segundos
+int: stalled = net.socket("127.0.0.1", 8799)
+net.connect(stalled)
+net.send(stalled, "GET /slow HTTP/1.1\r\n")
+float64: waiting_since = datetime.monotonic()
+str: reply = net.recv_all(stalled)
+println(string.startswith(reply, "HTTP/1.1 400"), datetime.monotonic() - waiting_since < 3.0)
+net.close(stalled)
+
+thread.join()
+println("servidor detenido")

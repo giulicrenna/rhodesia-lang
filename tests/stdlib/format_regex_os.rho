@@ -1,0 +1,26 @@
+println(string.format("{} tiene {} años ({}%)", "Ana", 41, 99.5))
+println(string.format("{{literal}} {}", true))
+try {
+    string.format("{} {}", 1)
+} catch e {
+    println("caught missing value")
+}
+
+println(regex.test("abc-123", "[0-9]+"))
+println(regex.find("id=42;", "id=([0-9]+)"))
+println(regex.find("nada", "[0-9]"))
+println(regex.find_all("a1 b22", "[a-z](\\d+)"))
+println(regex.replace("2026-12-29", "(\\d+)-(\\d+)-(\\d+)", "$3/$2/$1"))
+println(regex.split("a, b;c", "[,;]\\s*"))
+try {
+    regex.test("x", "(")
+} catch e {
+    println("caught bad pattern")
+}
+
+println(os.env("RHODESIA_SURELY_UNSET"))
+println(os.env("RHODESIA_SURELY_UNSET", "fallback"))
+println(os.args())
+println("bye")
+os.exit()
+println("unreachable")

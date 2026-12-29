@@ -1,0 +1,21 @@
+takes_number(): unsupported method 'FETCH'
+takes_number(): path must start with '/': 'x'
+takes_number(): GET /users/{id} is already registered
+takes_number(): empty or repeated path parameter {n}
+takes_body(): path parameter 'body' cannot be map
+takes_body(): body: expected a model() or list_of()
+takes_body(): parameter 'body' must be arr for this body model
+router(): prefix must start with '/' and not end with it: 'users/'
+model field 'age': ge does not apply to str
+model field 'age': invalid default [{"loc":["default"],"msg":"must be greater than or equal to 0"}]
+model field 'kind': unknown type 'number'
+model field 'kind': expected a type name, a model() or list_of()
+api_info(): docs_url must start with '/': 'docs'
+GET /users 200 {"users":0}
+GET /users/ 200 {"users":0}
+GET /users/3 200 {"user_id":3}
+POST /admin/items 401 {"detail":"Not authenticated"}
+OPTIONS /users 204 
+GET /_rabbitapi/nothing 404 {"detail":"Not Found"}
+{"components":{"schemas":{"Item":{"properties":{"name":{"type":"string"},"parts":{"items":{"$ref":"#/components/schemas/Item_parts"},"type":"array"}},"required":["name","parts"],"type":"object"},"Item_parts":{"properties":{"id":{"type":"integer"}},"required":["id"],"type":"object"}},"securitySchemes":{"bearerAuth":{"scheme":"bearer","type":"http"}}},"info":{"description":"","title":"RabbitAPI","version":"0.1.0"},"openapi":"3.0.3","paths":{"/admin/items":{"post":{"operationId":"create_item_post","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}},"required":true},"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}},"description":"Successful Response"},"422":{"description":"Validation Error"}},"security":[{"bearerAuth":[]}],"summary":"create item","tags":["admin"]}},"/users":{"get":{"operationId":"list_users_get","responses":{"200":{"description":"Successful Response"}},"summary":"list users","tags":["users"]}},"/users/{user_id}":{"get":{"operationId":"read_user_get","parameters":[{"in":"path","name":"user_id","required":true,"schema":{"type":"integer"}}],"responses":{"200":{"description":"Successful Response"},"422":{"description":"Validation Error"}},"summary":"read user","tags":["users","detail"]}}}}
+200 200

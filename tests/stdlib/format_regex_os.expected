@@ -1,0 +1,14 @@
+Ana tiene 41 años (99.5%)
+{literal} true
+caught missing value
+true
+arr[2](id=42, 42)
+null
+arr[2](arr[2](a1, 1), arr[2](b22, 22))
+29/12/2026
+arr[3](a, b, c)
+caught bad pattern
+null
+fallback
+arr[0]()
+bye

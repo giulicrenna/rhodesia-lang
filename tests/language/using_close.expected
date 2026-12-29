@@ -1,0 +1,8 @@
+normal : closed
+throw : closed
+runtime error : closed
+data
+return : closed
+break : closed
+unwound : closed
+inner catch : still open

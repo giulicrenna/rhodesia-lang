@@ -1,0 +1,70 @@
+arr: nums = array.empty()
+array.push(nums, 3)
+array.push(nums, 1)
+array.push(nums, 2)
+
+println(array.sort(nums))
+println(array.sort(nums, lambda(x) -> 0 - x))
+println(nums)
+
+arr: words = string.split("pera,uva,higo,kiwi", ",")
+println(array.sort(words))
+println(array.sort(words, lambda(w) -> string.length(w)))
+
+arr: people = array.empty()
+fun person(str: name, int: age) -> map {
+    map: m = mapping.create()
+    mapping.set(m, "name", name)
+    mapping.set(m, "age", age)
+    return m
+}
+array.push(people, person("Ana", 41))
+array.push(people, person("Leo", 19))
+for p in array.sort(people, lambda(u) -> mapping.get(u, "age")) {
+    println(mapping.get(p, "name"))
+}
+
+fun is_odd(int: x) -> bool {
+    return x % 2 == 1
+}
+
+println(array.filter(nums, is_odd))
+println(array.map(nums, lambda(x) -> x * 10))
+println(nums.map(lambda(x) -> x + 1))
+println(array.reduce(nums, lambda(a, b) -> a + b))
+println(array.reduce(nums, lambda(a, b) -> a + b, 100))
+println(array.reduce(array.empty(), lambda(a, b) -> a + b, 0))
+
+// a capture, and a builtin call inside the callback
+int: limit = 1
+println(array.filter(nums, lambda(x) -> math.abs(x) > limit))
+
+// nested higher-order calls
+println(array.map(nums, lambda(x) -> array.reduce(nums, lambda(a, b) -> a + b, x)))
+
+// errors raised inside a callback reach the surrounding try
+fun boom(int: x) -> int {
+    throw "boom"
+}
+try {
+    array.map(nums, boom)
+} catch e {
+    println("caught ", e)
+}
+try {
+    array.sort(nums, lambda(x) -> words)
+} catch e {
+    println("caught bad key")
+}
+
+// and a try inside the callback stays inside it
+fun safe(int: x) -> int {
+    try {
+        boom(x)
+    } catch e {
+        return x
+    }
+    return 0
+}
+println(array.map(nums, safe))
+println("end")

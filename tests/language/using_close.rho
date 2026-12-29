@@ -1,0 +1,82 @@
+// `using` closes its file however the block is left, on both engines
+int: seen = 0
+
+// reading through a closed handle fails
+fun report(str: label, int: handle) -> void {
+    try {
+        io.tell(handle)
+        println(label, ": still open")
+    } catch e {
+        println(label, ": closed")
+    }
+}
+
+io.write_file("using_close.tmp", "data")
+
+using io.open("using_close.tmp", "r") as normal {
+    seen = normal
+}
+report("normal", seen)
+
+try {
+    using io.open("using_close.tmp", "r") as thrown {
+        seen = thrown
+        throw "boom"
+    }
+} catch e {
+    report("throw", seen)
+}
+
+try {
+    using io.open("using_close.tmp", "r") as failed {
+        seen = failed
+        string.to_int(5)
+    }
+} catch e {
+    report("runtime error", seen)
+}
+
+fun read_it() -> str {
+    using io.open("using_close.tmp", "r") as returned {
+        seen = returned
+        return io.read(returned)
+    }
+    return ""
+}
+println(read_it())
+report("return", seen)
+
+for i in [1, 2] {
+    using io.open("using_close.tmp", "r") as looped {
+        seen = looped
+        if i == 1 {
+            continue
+        }
+        break
+    }
+}
+report("break", seen)
+
+// an error inside a function, caught outside of it
+fun fail_inside() -> void {
+    using io.open("using_close.tmp", "r") as nested {
+        seen = nested
+        throw "boom"
+    }
+}
+try {
+    fail_inside()
+} catch e {
+    report("unwound", seen)
+}
+
+// a try inside the block leaves the file open
+using io.open("using_close.tmp", "r") as kept {
+    try {
+        throw "boom"
+    } catch e {
+        report("inner catch", kept)
+    }
+}
+
+io.remove("using_close.tmp")

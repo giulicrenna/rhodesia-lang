@@ -1,0 +1,84 @@
+// every runtime error is catchable, on both engines
+fun check(str: label, function: action) -> void {
+    try {
+        action()
+        println(label, ": no error")
+    } catch e {
+        println(label, ": caught")
+    }
+}
+
+map: empty_map = mapping.create()
+arr: empty_arr = array.empty()
+
+check("type error in builtin", lambda() -> string.to_int(5))
+check("type error in operator", lambda() -> "a" + 1)
+check("missing map key", lambda() -> mapping.get(empty_map, "nope"))
+check("pop empty arr", lambda() -> array.pop(empty_arr))
+check("arr index", lambda() -> empty_arr[3])
+check("non scalar", lambda() -> math.zeros("a"))
+check("division by zero", lambda() -> 1 / 0)
+check("thrown value", lambda() -> string.format("{}"))
+
+// directly in the try, without a function in between
+try {
+    println(mapping.get(empty_map, "nope"))
+} catch e {
+    println("direct: caught")
+}
+
+// return, break and continue still leave a try normally
+fun early() -> int {
+    try {
+        return 7
+    } catch e {
+        return 0
+    }
+    return 1
+}
+println(early())
+
+int: i = 0
+while i < 4 {
+    i = i + 1
+    try {
+        if i == 2 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+    } catch e {
+        println("unexpected")
+    }
+}
+println(i)
+
+// an error after leaving a loop must not reach the catch that was left behind
+try {
+    string.to_int(5)
+} catch e {
+    println("outer: caught")
+}
+println("end")
+
+// break and continue drop the handlers of the tries they leave
+for x in [1, 2, 3] {
+    try {
+        try {
+            if x < 3 {
+                continue
+            }
+            break
+        } catch e {
+            println("stale inner")
+        }
+    } catch e {
+        println("stale outer")
+    }
+}
+try {
+    string.to_int(5)
+} catch e {
+    println("after loop: caught")
+}

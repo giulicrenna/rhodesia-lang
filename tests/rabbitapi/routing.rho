@@ -1,0 +1,102 @@
+// Routers, errores de registro, middleware y /openapi.json.
+include rabbitapi
+
+map: Item = model({name: "str", parts: list_of(model({id: "int"}))})
+map: users = router(prefix: "/users", tags: "users")
+map: admin = router(prefix: "/admin", tags: {"admin"})
+bearer_auth("secret", prefix: "/admin")
+cors()
+
+@get("/", router: users)
+fun list_users() -> map {
+    return {users: 0}
+}
+
+@get("/{user_id}", router: users, tags: "detail")
+fun read_user(int: user_id) -> map {
+    return {user_id: user_id}
+}
+
+@post("/items", body: Item, response_model: Item, router: admin)
+fun create_item(map: item) -> map {
+    return item
+}
+
+map: saved = mapping.create()
+
+fun keep(record: target, str: key) -> void {
+    mapping.put(saved, key, target)
+}
+
+@keep("body")
+fun takes_body(map: body) -> map {
+    return body
+}
+
+@keep("number")
+fun takes_number(int: number) -> map {
+    return {number: number}
+}
+
+fun rejects(str: key, str: method, str: path, map: body = null) -> void {
+    try {
+        route(saved[key], method, path, body: body)
+        println("accepted", method, path)
+    } catch e {
+        println(e)
+    }
+}
+
+rejects("number", "FETCH", "/x")
+rejects("number", "GET", "x")
+rejects("number", "GET", "/users/{id}")
+rejects("number", "GET", "/a/{n}/{n}")
+rejects("body", "GET", "/x/{body}")
+rejects("body", "POST", "/x", {name: "str"})
+rejects("body", "POST", "/x", list_of("str"))
+
+try {
+    router(prefix: "users/")
+} catch e {
+    println(e)
+}
+try {
+    model({age: field("str", ge: 1)})
+} catch e {
+    println(e)
+}
+try {
+    model({age: field("int", ge: 0, default: -1)})
+} catch e {
+    println(e)
+}
+try {
+    model({kind: "number"})
+} catch e {
+    println(e)
+}
+try {
+    model({kind: {city: "str"}})
+} catch e {
+    println(e)
+}
+try {
+    api_info(docs_url: "docs")
+} catch e {
+    println(e)
+}
+
+fun show(str: method, str: path, map: headers = null) -> void {
+    record: res = test_request(method, path, headers: headers)
+    println(method, path, res.status, res.body)
+}
+
+show("GET", "/users")
+show("GET", "/users/")
+show("GET", "/users/3")
+show("POST", "/admin/items")
+show("OPTIONS", "/users")
+show("GET", "/_rabbitapi/nothing")
+
+println(test_request("GET", "/openapi.json").body)
+println(test_request("GET", "/docs").status, test_request("GET", "/_rabbitapi/swagger-ui.css").status)

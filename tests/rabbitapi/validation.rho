@@ -1,0 +1,72 @@
+// Validación de body, query, path y response_model.
+include rabbitapi
+
+map: Address = model({city: "str", zip: "str?"}, name: "Address")
+map: User = model({
+    name: field("str", min_length: 2),
+    age:  field("int", ge: 0, default: 18),
+    home: Address,
+    work: field(Address, required: false),
+    tags: field(list_of("str"), max_length: 2),
+    past: list_of(Address)
+})
+map: PublicUser = model({name: "str", home: Address})
+
+@post("/users", body: User, status: 201)
+fun create_user(map: user) -> map {
+    return user
+}
+
+@post("/bulk", body: list_of(User))
+fun bulk(arr: users) -> map {
+    return {count: array.size(users)}
+}
+
+// Sin parámetro de body también se valida
+@put("/raw", body: User)
+fun raw_body(record: req) -> map {
+    return req.json
+}
+
+@get("/secret", response_model: PublicUser)
+fun secret() -> map {
+    return {name: "Ana", password: "hunter2", home: {city: "Salta", internal: 1}}
+}
+
+@get("/many", response_model: list_of(PublicUser))
+fun many() -> map {
+    return json.parse("[{\"name\":\"a\",\"home\":{\"city\":\"x\"},\"password\":\"p\"}]")
+}
+
+@get("/broken", response_model: PublicUser)
+fun broken() -> map {
+    return {name: 1}
+}
+
+@get("/types/{number}")
+fun types(int: number, float64: ratio = 1.0, bool: flag = false, str: q = "") -> map {
+    return {number: number, ratio: ratio, flag: flag, q: q}
+}
+
+fun show(str: method, str: path, str: body = "") -> void {
+    map: headers = mapping.create()
+    mapping.put(headers, "Content-Type", "application/json")
+    record: res = test_request(method, path, body, headers: headers)
+    println(method, path, res.status, res.body)
+}
+
+show("POST", "/users", "{\"name\":\"Ana\",\"admin\":true,\"home\":{\"city\":\"Salta\",\"x\":1},\"tags\":[\"a\"],\"past\":[]}")
+show("POST", "/users", "{\"name\":\"A\",\"age\":-1,\"home\":{},\"tags\":[\"a\",2,\"c\"],\"past\":[{\"city\":3}]}")
+show("POST", "/users", "{\"name\":\"Ana\",\"home\":\"Salta\",\"work\":null,\"tags\":[],\"past\":{}}")
+show("POST", "/users", "[1]")
+show("POST", "/users")
+show("POST", "/users", "{bad")
+show("POST", "/bulk", "[{\"name\":\"Ana\",\"home\":{\"city\":\"a\"},\"tags\":[],\"past\":[]},{}]")
+show("PUT", "/raw", "{\"name\":\"Ana\",\"home\":{\"city\":\"a\"},\"tags\":[],\"past\":[],\"admin\":true}")
+show("PUT", "/raw", "{}")
+show("GET", "/secret")
+show("GET", "/many")
+show("GET", "/broken")
+show("GET", "/types/7?ratio=2&flag=yes&q=hola")
+show("GET", "/types/12abc?ratio=nan&flag=maybe")
+show("GET", "/types/1.5?ratio=")
