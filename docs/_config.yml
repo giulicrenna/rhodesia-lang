@@ -1,7 +1,7 @@
 # Rhodesia Documentation - just-the-docs configuration
 remote_theme: just-the-docs/just-the-docs@v0.8.0
 
-title: Rhodesia Language Documentation
+title: Rhodesia
 description: >-
   Official documentation for Rhodesia, a strongly-typed imperative language
   for data science and numerical computing.
@@ -10,12 +10,24 @@ description: >-
 baseurl: "/rhodesia-lang"
 url: "https://giulicrenna.github.io"
 
+# Internal and legacy pages stay published but out of the sidebar and search
+defaults:
+  - scope:
+      path: archive
+    values:
+      nav_exclude: true
+      search_exclude: true
+  - scope:
+      path: superpowers
+    values:
+      nav_exclude: true
+      search_exclude: true
+
 # Theme features
-color_scheme: light
+color_scheme: rhodesia
 search_enabled: true
 search:
   button: true
-back_to_top: true
 back_to_top:
   button: true
 
@@ -28,9 +40,6 @@ markdown: kramdown
 kramdown:
   input: GFM
   syntax_highlighter: rouge
-  syntax_highlighter_opts:
-    block:
-      line_numbers: true
 
 plugins:
   - jekyll-relative-links
