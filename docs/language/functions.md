@@ -1,8 +1,6 @@
 ---
 title: Functions & Lambdas
-layout: default
 nav_order: 4
-parent: Language Reference
 ---
 
 # Functions & Lambdas

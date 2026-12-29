@@ -1,6 +1,5 @@
 ---
 title: Installation & Editor Setup
-layout: default
 nav_order: 3
 ---
 
@@ -10,7 +9,7 @@ Get up and running with Rhodesia in under two minutes.
 
 ## Download for Windows
 
-[Download Rhodesia 0.1.2 for Windows (.exe)](https://github.com/giulicrenna/rhodesia-lang/releases/latest/download/rhodesia-setup-0.1.2.exe){: .btn .btn-primary }
+<a class="rho-button" href="https://github.com/giulicrenna/rhodesia-lang/releases/latest/download/rhodesia-setup-0.1.2.exe">Download Rhodesia 0.1.2 for Windows (.exe)</a>
 
 The Windows installer (`rhodesia-setup-0.1.2.exe`) bundles the `rhodesia`
 interpreter, the Eigen3-backed runtime, and adds `rhodesia` to your PATH so

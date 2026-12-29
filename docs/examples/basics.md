@@ -1,8 +1,6 @@
 ---
 title: Basics
-layout: default
 nav_order: 1
-parent: Examples
 ---
 
 # Basic Rhodesia Examples
@@ -274,5 +272,5 @@ println("Analysis complete!")
 
 - [Data Structures Examples](data-structures.md) - Learn about vector and matrix operations
 - [Machine Learning Examples](machine-learning.md) - Explore ML algorithms
-- [Language Syntax](language/syntax.md) - Understand Rhodesia syntax in depth
-- [Standard Library](standard-library/functions.md) - Discover built-in functions
+- [Language Syntax](../language/syntax.md) - Understand Rhodesia syntax in depth
+- [Standard Library](../standard-library/functions.md) - Discover built-in functions

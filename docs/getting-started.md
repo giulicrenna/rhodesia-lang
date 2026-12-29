@@ -1,6 +1,5 @@
 ---
 title: Getting Started
-layout: default
 nav_order: 2
 ---
 
@@ -12,7 +11,7 @@ running your first program. If you just want to install it, see
 
 ## Quick Install (Windows)
 
-[Download Rhodesia 0.1.2 for Windows (.exe)](https://github.com/giulicrenna/rhodesia-lang/releases/latest/download/rhodesia-setup-0.1.2.exe){: .btn .btn-primary }
+<a class="rho-button" href="https://github.com/giulicrenna/rhodesia-lang/releases/latest/download/rhodesia-setup-0.1.2.exe">Download Rhodesia 0.1.2 for Windows (.exe)</a>
 
 The installer adds `rhodesia` to your PATH so the REPL and CLI work from any
 terminal. Pair it with the VS Code extension (**Rhodesia Language Support**

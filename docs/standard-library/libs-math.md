@@ -1,8 +1,6 @@
 ---
 title: libs/math user library
-layout: default
 nav_order: 13
-parent: Standard Library
 ---
 
 # `libs/math` — User-Space Library

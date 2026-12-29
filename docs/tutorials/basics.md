@@ -1,8 +1,6 @@
 ---
 title: Basics
-layout: default
 nav_order: 1
-parent: Tutorials
 ---
 
 # Rhodesia Basics Tutorial
@@ -15,7 +13,7 @@ Rhodesia is a statically-typed programming language designed for data science an
 
 ## Setting Up
 
-First, make sure you have Rhodesia installed. Follow the [Getting Started](getting-started.md) guide to build the language from source.
+First, make sure you have Rhodesia installed. Follow the [Getting Started](../getting-started.md) guide to build the language from source.
 
 ## Your First Program
 
@@ -246,7 +244,7 @@ calculate_stats(sample_data)
 
 - [Data Science Tutorial](data-science.md) - Statistical analysis and visualization
 - [Algorithms Tutorial](algorithms.md) - Implementing numerical algorithms
-- [Examples](examples/basics.md) - More practical examples
+- [Examples](../examples/basics.md) - More practical examples
 
 ## Practice Exercises
 

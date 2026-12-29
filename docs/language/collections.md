@@ -1,8 +1,6 @@
 ---
 title: Collections
-layout: default
 nav_order: 10
-parent: Language Reference
 ---
 
 # Collections: Set, Tuple, and Record

@@ -1,8 +1,6 @@
 ---
 title: Machine Learning
-layout: default
 nav_order: 5
-parent: Examples
 ---
 
 # Machine Learning Examples
@@ -398,5 +396,5 @@ println("")
 
 - [Data Structures Examples](data-structures.md) - Review vector/matrix operations
 - [Basic Examples](basics.md) - Learn basic Rhodesia syntax
-- [Standard Library](standard-library/functions.md) - Explore built-in functions
-- [Performance Guide](api/performance.md) - Optimize your ML algorithms
+- [Standard Library](../standard-library/functions.md) - Explore built-in functions
+- [Performance Guide](../api/performance.md) - Optimize your ML algorithms

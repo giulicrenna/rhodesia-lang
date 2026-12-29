@@ -36,3 +36,8 @@ CMakeFiles
 *.dll
 .ninja_*
 *.svg
+
+# Documentation site
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

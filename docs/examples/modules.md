@@ -1,8 +1,6 @@
 ---
 title: Modules
-layout: default
 nav_order: 6
-parent: Examples
 ---
 
 # Modules
@@ -211,6 +209,6 @@ println("Standard deviation:", std_dev(data))
 
 ## Next Steps
 
-- [Language Syntax](language/syntax.md) - Core language features
-- [Standard Library](standard-library/functions.md) - Built-in functions
+- [Language Syntax](../language/syntax.md) - Core language features
+- [Standard Library](../standard-library/functions.md) - Built-in functions
 - [Examples](basics.md) - Basic usage examples

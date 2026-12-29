@@ -1,8 +1,6 @@
 ---
 title: regex
-layout: default
 nav_order: 17
-parent: Standard Library
 ---
 
 # `regex` module

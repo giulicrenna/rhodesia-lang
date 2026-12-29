@@ -1,8 +1,6 @@
 ---
 title: array
-layout: default
 nav_order: 9
-parent: Standard Library
 ---
 
 # `array` module

@@ -1,7 +1,5 @@
 ---
 title: thread
-layout: default
-parent: Standard Library
 ---
 
 # thread

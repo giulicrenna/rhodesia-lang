@@ -1,8 +1,6 @@
 ---
 title: Exceptions
-layout: default
 nav_order: 4
-parent: Language Reference
 ---
 
 # Exceptions
@@ -86,4 +84,4 @@ fun parse_int(string: s) -> int {
 }
 ```
 
-See also: [Errors](troubleshooting/errors.md), [Debugging](troubleshooting/debugging.md).
+See also: [Errors](../troubleshooting/errors.md), [Debugging](../troubleshooting/debugging.md).

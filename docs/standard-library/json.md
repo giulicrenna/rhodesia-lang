@@ -1,7 +1,5 @@
 ---
 title: json
-layout: default
-parent: Standard Library
 ---
 
 # `json` module

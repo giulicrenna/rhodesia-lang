@@ -1,8 +1,6 @@
 ---
 title: Data Science
-layout: default
 nav_order: 2
-parent: Tutorials
 ---
 
 # Data Science Tutorial
@@ -310,8 +308,8 @@ println("K-means clustering example would go here")
 ## Next Steps
 
 - [Algorithms Tutorial](algorithms.md) - Advanced numerical algorithms
-- [Machine Learning Examples](examples/machine-learning.md) - Complete ML implementations
-- [Performance Guide](api/performance.md) - Optimization techniques
+- [Machine Learning Examples](../examples/machine-learning.md) - Complete ML implementations
+- [Performance Guide](../api/performance.md) - Optimization techniques
 
 ## Key Takeaways
 

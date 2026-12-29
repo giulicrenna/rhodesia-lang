@@ -1,8 +1,6 @@
 ---
 title: REPL
-layout: default
 nav_order: 4
-parent: Tutorials
 ---
 
 # REPL

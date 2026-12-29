@@ -1,8 +1,6 @@
 ---
 title: Closures & Higher-Order
-layout: default
 nav_order: 4
-parent: Language Reference
 ---
 
 # Closures & Higher-Order

@@ -1,8 +1,6 @@
 ---
 title: Indexing & Slicing
-layout: default
 nav_order: 4
-parent: Language Reference
 ---
 
 # Indexing & Slicing

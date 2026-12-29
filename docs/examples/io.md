@@ -1,8 +1,6 @@
 ---
 title: I/O
-layout: default
 nav_order: 4
-parent: Examples
 ---
 
 # Input/Output Examples
@@ -414,7 +412,7 @@ println("  Debug:", updated_config["debug"])
 - [Basic Examples](basics.md) - Learn basic Rhodesia syntax
 - [Data Structures Examples](data-structures.md) - Work with vectors and matrices
 - [Machine Learning Examples](machine-learning.md) - Explore ML algorithms
-- [Standard Library](standard-library/functions.md) - Discover built-in functions
+- [Standard Library](../standard-library/functions.md) - Discover built-in functions
 
 ## Summary
 

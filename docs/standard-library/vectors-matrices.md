@@ -1,8 +1,6 @@
 ---
 title: Vectors & Matrices (legacy)
-layout: default
 nav_order: 15
-parent: Standard Library
 ---
 
 # Vectors & Matrices — Legacy Reference

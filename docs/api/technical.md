@@ -1,8 +1,6 @@
 ---
 title: Technical API
-layout: default
 nav_order: 2
-parent: API & Architecture
 ---
 
 # Technical API

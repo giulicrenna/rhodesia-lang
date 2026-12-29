@@ -1,8 +1,6 @@
 ---
 title: Errors
-layout: default
 nav_order: 1
-parent: Troubleshooting
 ---
 
 # Rhodesia Error Reference
@@ -313,6 +311,6 @@ println(scaled)
 ## Next Steps
 
 - [Debugging Guide](debugging.md) - Advanced debugging techniques
-- [Language Syntax](language/syntax.md) - Syntax reference
-- [Examples](examples/basics.md) - Working examples
-- [Standard Library](standard-library/functions.md) - Function reference
+- [Language Syntax](../language/syntax.md) - Syntax reference
+- [Examples](../examples/basics.md) - Working examples
+- [Standard Library](../standard-library/functions.md) - Function reference

@@ -1,8 +1,6 @@
 ---
 title: vector
-layout: default
 nav_order: 5
-parent: Standard Library
 ---
 
 # `vector` module

@@ -1,8 +1,6 @@
 ---
 title: Data Structures
-layout: default
 nav_order: 2
-parent: Examples
 ---
 
 # Data Structures Examples
@@ -344,5 +342,5 @@ println(orthogonal)
 
 - [Machine Learning Examples](machine-learning.md) - Explore ML algorithms
 - [Basic Examples](basics.md) - Review basic Rhodesia concepts
-- [Standard Library](standard-library/vectors-matrices.md) - Learn about vector/matrix methods
-- [Performance Guide](api/performance.md) - Optimize your code
+- [Standard Library](../standard-library/vectors-matrices.md) - Learn about vector/matrix methods
+- [Performance Guide](../api/performance.md) - Optimize your code

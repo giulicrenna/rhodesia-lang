@@ -1,8 +1,6 @@
 ---
 title: flash
-layout: default
 nav_order: 14
-parent: Standard Library
 ---
 
 # `flash` library

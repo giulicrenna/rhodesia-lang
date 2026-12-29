@@ -1,8 +1,6 @@
 ---
 title: matrix
-layout: default
 nav_order: 6
-parent: Standard Library
 ---
 
 # `matrix` module

@@ -1,8 +1,6 @@
 ---
 title: Match Statement
-layout: default
 nav_order: 11
-parent: Language Reference
 ---
 
 # Match Statement

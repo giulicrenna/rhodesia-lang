@@ -1,8 +1,6 @@
 ---
 title: mapping
-layout: default
 nav_order: 8
-parent: Standard Library
 ---
 
 # `mapping` module

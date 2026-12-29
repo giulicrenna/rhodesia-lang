@@ -1,8 +1,6 @@
 ---
 title: Variables & Declarations
-layout: default
 nav_order: 4
-parent: Language Reference
 ---
 
 # Variables & Declarations

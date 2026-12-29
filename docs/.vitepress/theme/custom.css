@@ -1,0 +1,59 @@
+:root {
+  --vp-c-brand-1: #ffde59;
+  --vp-c-brand-2: #ffe680;
+  --vp-c-brand-3: #e6c84f;
+  --vp-c-brand-soft: rgba(255, 222, 89, 0.14);
+  --vp-button-brand-text: #111;
+  --vp-button-brand-hover-text: #111;
+  --vp-button-brand-active-text: #111;
+  --vp-button-brand-bg: #ffde59;
+  --vp-button-brand-hover-bg: #ffe680;
+  --vp-button-brand-active-bg: #e6c84f;
+}
+
+.rho-button {
+  display: inline-block;
+  padding: 0.55rem 1.1rem;
+  border-radius: 8px;
+  background: var(--vp-c-brand-1);
+  font-weight: 600;
+}
+
+.vp-doc a.rho-button,
+.vp-doc a.rho-button:hover {
+  color: #111;
+  text-decoration: none;
+}
+
+.sidebar-toggle {
+  display: none;
+}
+
+/* Below 960px the default theme already keeps the sidebar in a drawer */
+@media (min-width: 960px) {
+  .sidebar-toggle {
+    display: flex;
+    margin-right: 16px;
+    padding: 6px;
+    border-radius: 6px;
+    color: var(--vp-c-text-2);
+  }
+
+  .sidebar-toggle:hover {
+    background: var(--vp-c-brand-soft);
+    color: var(--vp-c-brand-1);
+  }
+
+  html.sidebar-hidden .VPSidebar {
+    display: none;
+  }
+
+  html.sidebar-hidden .VPContent.has-sidebar {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  html.sidebar-hidden .VPLocalNav.has-sidebar {
+    padding-left: 0;
+  }
+}

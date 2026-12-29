@@ -1,8 +1,6 @@
 ---
 title: Architecture
-layout: default
 nav_order: 1
-parent: API & Architecture
 ---
 
 # Rhodesia Architecture
@@ -211,5 +209,5 @@ fun example() -> void {
 
 - [Technical API](technical.md) - Low-level API details
 - [Performance Guide](performance.md) - Optimization techniques
-- [Error Reference](troubleshooting/errors.md) - Common errors
-- [Language Syntax](language/syntax.md) - Syntax reference
+- [Error Reference](../troubleshooting/errors.md) - Common errors
+- [Language Syntax](../language/syntax.md) - Syntax reference

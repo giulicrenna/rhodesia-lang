@@ -1,8 +1,6 @@
 ---
 title: plot
-layout: default
 nav_order: 13
-parent: Standard Library
 ---
 
 # `plot` library
@@ -149,7 +147,7 @@ folder as one module, so all of them share that state.
 
 ## Examples
 
-See [examples/11_new_features/plot/](../../examples/11_new_features/plot/):
+See [examples/11_new_features/plot/](https://github.com/giulicrenna/rhodesia-lang/tree/main/examples/11_new_features/plot):
 
 - `basic_line.rho` — sqrt curve from data vectors.
 - `function_plot.rho` — sine wave from `plot(sin_fn, 0, 2*PI)`.

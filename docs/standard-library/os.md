@@ -1,8 +1,6 @@
 ---
 title: os
-layout: default
 nav_order: 16
-parent: Standard Library
 ---
 
 # `os` module

@@ -1,8 +1,6 @@
 ---
 title: datetime
-layout: default
 nav_order: 10
-parent: Standard Library
 ---
 
 # `datetime` module

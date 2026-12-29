@@ -1,8 +1,6 @@
 ---
 title: Algorithms
-layout: default
 nav_order: 3
-parent: Tutorials
 ---
 
 # Algorithms Tutorial
@@ -312,9 +310,9 @@ println("Vectorized sum is much faster than manual loops!")
 
 ## Next Steps
 
-- [Performance Guide](api/performance.md) - Optimization techniques
-- [Examples](examples/basics.md) - More algorithm implementations
-- [API Architecture](api/architecture.md) - System internals
+- [Performance Guide](../api/performance.md) - Optimization techniques
+- [Examples](../examples/basics.md) - More algorithm implementations
+- [API Architecture](../api/architecture.md) - System internals
 
 ## Algorithm Complexity
 

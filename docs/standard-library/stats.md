@@ -1,8 +1,6 @@
 ---
 title: stats
-layout: default
 nav_order: 3
-parent: Standard Library
 ---
 
 # `stats` module

@@ -1,8 +1,6 @@
 ---
 title: Syntax
-layout: default
 nav_order: 1
-parent: Language Reference
 ---
 
 # Rhodesia Language Syntax
@@ -339,4 +337,4 @@ mat: Ainv = inv(A)  // Matrix inverse
 
 - [Control Flow](control-flow.md) - Learn about control structures
 - [Type System](types.md) - Understand Rhodesia's type system
-- [Examples](examples/basics.md) - See practical examples
+- [Examples](../examples/basics.md) - See practical examples

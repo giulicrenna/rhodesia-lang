@@ -1,7 +1,5 @@
 ---
 title: RabbitAPI
-layout: default
-parent: Standard Library
 ---
 
 # RabbitAPI

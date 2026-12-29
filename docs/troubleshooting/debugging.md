@@ -1,8 +1,6 @@
 ---
 title: Debugging
-layout: default
 nav_order: 2
-parent: Troubleshooting
 ---
 
 # Debugging Guide

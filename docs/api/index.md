@@ -1,8 +1,6 @@
 ---
 title: API & Architecture
-layout: default
 nav_order: 8
-has_children: true
 ---
 
 # API & Architecture

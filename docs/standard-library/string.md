@@ -1,8 +1,6 @@
 ---
 title: string
-layout: default
 nav_order: 7
-parent: Standard Library
 ---
 
 # `string` module
