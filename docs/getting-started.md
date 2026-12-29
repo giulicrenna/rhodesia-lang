@@ -80,7 +80,7 @@ cmake --build build -j               # Windows
 ```
 
 > Windows installer maintainers: see [Build & Packaging](tutorials/build.md) for
-> Inno Setup steps, CPack config, and the `--vm` toggle.
+> Inno Setup steps, CPack config, and the `--eval` toggle.
 
 ## Your First Program
 

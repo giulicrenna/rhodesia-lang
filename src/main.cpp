@@ -67,48 +67,13 @@ void printUsage(const char* program) {
     std::cout << "  " << program << "              Start REPL (interactive mode)\n";
     std::cout << "  " << program << " <file.rho>   Execute a Rhodesia source file\n";
     std::cout << "  " << program << " -e \"code\"    Execute code from command line\n";
-    std::cout << "  " << program << " --vm <file>  Execute using bytecode VM (faster)\n";
-    std::cout << "  " << program << " --vm -e \"code\" Execute inline code via VM\n";
+    std::cout << "  " << program << " --eval <file> Use the tree-walking evaluator (default: bytecode VM)\n";
+    std::cout << "  " << program << " --eval -e \"code\" Same, for inline code\n";
     std::cout << "  " << program << " -h           Show this help\n";
     std::cout << "\nExamples:\n";
     std::cout << "  " << program << " examples/regression.rho\n";
-    std::cout << "  " << program << " --vm examples/regression.rho\n";
+    std::cout << "  " << program << " --eval examples/regression.rho\n";
     std::cout << "  " << program << " -e \"println(2 + 2)\"\n";
-}
-
-/**
- * @brief Execute Rhodesia source code via bytecode VM
- */
-int executeVM(const std::string& source, bool showResult = false) {
-    try {
-        Lexer lexer(source);
-        auto tokens = lexer.tokenize();
-
-        Parser parser(std::move(tokens));
-        auto program = parser.parse();
-
-        Compiler compiler;
-        auto chunk = compiler.compile(*program);
-
-        VM vm;
-        RhoValue result = vm.run(chunk);
-
-        if (showResult) {
-            RhoType type = getValueType(result);
-            if (type != RhoType::Null && !(type == RhoType::Int && std::get<int64_t>(result) == 0)) {
-                std::cout << valueToString(result) << std::endl;
-            }
-        }
-        return 0;
-    }
-    catch (const RhoError& e) {
-        std::cerr << "Error: " << e.what() << std::endl;
-        return 1;
-    }
-    catch (const std::exception& e) {
-        std::cerr << "Error: " << e.what() << std::endl;
-        return 1;
-    }
 }
 
 /**
@@ -126,25 +91,40 @@ std::string readFile(const std::string& path) {
 }
 
 /**
- * @brief Execute Rhodesia source code
+ * @brief Execute Rhodesia source code (bytecode VM by default, tree-walking
+ *        Evaluator with useEval).
+ * @param baseDir  where `include` resolves relative paths (empty = cwd)
+ * @param showResult  print the value of the last expression (for -e)
  */
-int execute(const std::string& source, Evaluator& evaluator, bool showResult = false) {
+int execute(const std::string& source, const std::string& baseDir = "",
+            bool showResult = false, bool useEval = false) {
     try {
-        // Lexical analysis
         Lexer lexer(source);
         auto tokens = lexer.tokenize();
-        
-        // Parsing
+
         Parser parser(std::move(tokens));
         auto program = parser.parse();
-        
-        // Evaluation
-        RhoValue result = evaluator.evaluate(*program);
-        
-        if (showResult && !std::holds_alternative<int64_t>(result)) {
+
+        std::string dir = baseDir.empty() ? std::filesystem::current_path().string() : baseDir;
+        RhoValue result;
+        bool haveResult = true;
+        if (useEval) {
+            Evaluator evaluator;
+            evaluator.moduleLoader().setBaseDirectory(dir);
+            result = evaluator.evaluate(*program);
+        } else {
+            auto loader = std::make_shared<ModuleLoader>();
+            loader->setBaseDirectory(dir);
+            Compiler compiler(loader);
+            haveResult = showResult && Compiler::endsWithExpression(*program);
+            auto chunk = compiler.compile(*program, showResult);
+            VM vm;
+            result = vm.run(chunk);
+        }
+
+        if (showResult && haveResult && !std::holds_alternative<int64_t>(result)) {
             std::cout << valueToString(result) << std::endl;
         }
-        
         return 0;
     }
     catch (const RhoError& e) {
@@ -294,49 +274,30 @@ int main(int argc, char* argv[]) {
             printUsage(argv[0]);
             exitCode = 0;
         }
-        // VM mode
-        else if (arg1 == "--vm") {
-            if (argc >= 4 && std::string(argv[2]) == "-e") {
-                exitCode = executeVM(argv[3], true);
-            }
-            else if (argc >= 3) {
-                try {
-                    std::string source = readFile(argv[2]);
-                    exitCode = executeVM(source);
-                } catch (const std::exception& e) {
-                    std::cerr << "Error: " << e.what() << std::endl;
-                    exitCode = 1;
-                }
-            }
-            else {
+        else {
+            // --vm is accepted for backwards compatibility (the VM is the default).
+            bool useEval = (arg1 == "--eval");
+            int next = (useEval || arg1 == "--vm") ? 2 : 1;
+            if (next >= argc) {
                 printUsage(argv[0]);
                 exitCode = 1;
             }
-        }
-        // Execute code from command line
-        else if (arg1 == "-e" && argc >= 3) {
-            Evaluator evaluator;
-            exitCode = execute(argv[2], evaluator, true);
-        }
-        // Execute file
-        else {
-            try {
-                std::string source = readFile(arg1);
-                Evaluator evaluator;
-
-                // Set module loader base directory to the directory of the executed file
-                std::filesystem::path filePath(arg1);
-                std::filesystem::path baseDir = filePath.parent_path();
-                if (baseDir.empty()) {
-                    baseDir = std::filesystem::current_path();
-                }
-                evaluator.moduleLoader().setBaseDirectory(baseDir.string());
-
-                exitCode = execute(source, evaluator);
+            else if (std::string(argv[next]) == "-e") {
+                if (next + 1 >= argc) { printUsage(argv[0]); exitCode = 1; }
+                else exitCode = execute(argv[next + 1], "", true, useEval);
             }
-            catch (const std::exception& e) {
-                std::cerr << "Error: " << e.what() << std::endl;
-                exitCode = 1;
+            else {
+                try {
+                    std::string source = readFile(argv[next]);
+                    // `include` paths resolve relative to the executed file
+                    std::filesystem::path baseDir = std::filesystem::path(argv[next]).parent_path();
+                    if (baseDir.empty()) baseDir = std::filesystem::current_path();
+                    exitCode = execute(source, baseDir.string(), false, useEval);
+                }
+                catch (const std::exception& e) {
+                    std::cerr << "Error: " << e.what() << std::endl;
+                    exitCode = 1;
+                }
             }
         }
     }

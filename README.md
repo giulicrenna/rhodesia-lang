@@ -74,10 +74,84 @@ cmake --build build -j$(nproc)
 
 # Or build explicitly with make
 make -C build -j$(nproc)
-
-# For windows
-ninja
 ```
+
+#### Build on Windows (MinGW)
+
+Tested with MinGW-w64 GCC 16.2, CMake 4.5 and Eigen 3.4. No Visual Studio needed.
+
+```powershell
+# 1. Toolchain (Chocolatey, from an elevated PowerShell)
+choco install mingw cmake eigen -y
+
+# 2. Open a NEW terminal so the PATH refreshes. If g++ / cmake are still not
+#    found, add them for this session (paths from a default Chocolatey install):
+$env:Path = "C:\ProgramData\mingw64\mingw64\bin;C:\Program Files\CMake\bin;" + $env:Path
+
+# 3. Configure and build (no Ninja required)
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 8
+
+# 4. Run
+.\build\rhodesia.exe -e "println(norm([3, 4]))"
+```
+
+- `choco install` needs an elevated shell; without it the install fails with
+  "Acceso denegado ... lib-bad". If CMake cannot find Eigen, install it
+  elevated, or point `-DEigen3_DIR=` at the folder holding `Eigen3Config.cmake`.
+- The runtime DLLs (`libwinpthread-1`, `libgcc_s_seh-1`, `libstdc++-6`) are
+  copied next to `rhodesia.exe` by the build.
+- If an earlier configure used a different generator or compiler, delete
+  `build/` first; CMake will not switch generators in an existing build dir.
+
+#### Execution engines: bytecode VM (default) and `--eval`
+
+Scripts and `-e` code are compiled to bytecode and run on the VM. The original
+tree-walking evaluator is still available as an escape hatch:
+
+```bash
+./build/rhodesia script.rho          # bytecode VM (default)
+./build/rhodesia --eval script.rho   # tree-walking evaluator (much slower)
+./build/rhodesia --eval -e "println(1 + 1)"
+```
+
+(`--vm` is still accepted and does nothing.) The REPL uses the evaluator.
+
+The VM supports `include` (inlined, without per-module namespaces), keyword,
+default and variadic arguments for `fun`, `match`, tuple destructuring, `.map`,
+bitwise operators and type-checked assignment (`int: n` then `n = 2.5` is an
+error). Operators, indexing and slicing run the evaluator's code, so both
+engines share one definition of the language.
+
+Known differences, all on purpose or documented gaps:
+- The VM closes over variables (closures see later updates); the evaluator
+  captures a copy.
+- Lambdas do not take default or keyword arguments.
+- `try`/`catch` does not catch errors raised inside a function called from `.map`.
+- Assignments through a captured variable, or to a global declared after the
+  function that assigns it, are not type-checked.
+- With `-e`, a trailing variable declaration prints nothing (the evaluator
+  prints its value).
+
+#### Benchmarks and the conformance test
+
+`bench\run-all.ps1` (Windows PowerShell) does two things:
+
+```powershell
+.\bench\run-all.ps1 -Build      # build with MinGW first, then run everything
+.\bench\run-all.ps1             # use build\rhodesia.exe as it is
+```
+
+1. **Benchmarks**: every `bench\*.rho` with a `.py` twin is timed in the
+   Evaluator (`--eval`), in the default VM and in Python.
+2. **Conformance**: every example under `examples\` runs in both engines and
+   the output must match, except the files in `bench\known-diffs.txt`
+   (randomness, timings, intended differences). A new difference fails the
+   script with exit code 1, so a feature added to only one engine is caught.
+   Run it before merging; wire it into CI if you add one.
+
+On Linux/WSL, `bench/build.sh`, `bench/compare.sh` (`--eval` vs the default VM) and
+`bench/compare_bin.sh` (two binaries, same mode) do the same without CMake.
 
 ### Running Rhodesia
 

@@ -50,6 +50,11 @@ enum class Opcode : uint8_t {
 
     LOAD_GLOBAL,        // operand = names index
     STORE_GLOBAL,       // operand = names index
+    STORE_LOCAL_T,      // typed assignment: operand = (RhoType << 20) | slot; next instr operand = names index (for the error message)
+    STORE_GLOBAL_T,     // typed assignment: operand = (RhoType << 20) | names index
+    LOAD_FUNC,          // like LOAD_GLOBAL for a callee: undefined -> "Undefined function" error
+    PUSH_SLOT,          // push a cheap placeholder (the callee slot of CALL_GLOBAL)
+    CALL_GLOBAL,        // operand = (names index << 8) | argc; stack: [placeholder] args...; calls global `fun` without copying it
 
     POP,                // discard top of stack
     DUP,                // duplicate top of stack
@@ -83,6 +88,14 @@ enum class Opcode : uint8_t {
     JUMP_IF_TRUE,           // pop + jump if true
     JUMP_IF_FALSE_PEEK,     // jump if false, do NOT pop
     JUMP_IF_TRUE_PEEK,      // jump if true,  do NOT pop
+    // Fused compare + JUMP_IF_FALSE (pop two, jump if the comparison is false).
+    // Keep this block contiguous and in EQ, NE, LT, GT, LE, GE order.
+    JUMP_IF_NOT_EQ,
+    JUMP_IF_NOT_NE,
+    JUMP_IF_NOT_LT,
+    JUMP_IF_NOT_GT,
+    JUMP_IF_NOT_LE,
+    JUMP_IF_NOT_GE,
 
     
     // Functions & closures
@@ -112,7 +125,8 @@ enum class Opcode : uint8_t {
     INDEX_SET,          // pop value, pop index, pop collection  (collection mutated)
     INDEX_SET_2D,       // pop value, pop col, pop row, pop matrix
     MEMBER_GET,         // operand = names index  (field/key name)
-    SLICE_GET,          // operand flags: 1=has_start, 2=has_end  (values on stack)
+    SLICE_GET,          // (unused; superseded by SLICE_ND)
+    SLICE_ND,           // operand = dims; stack: target, then start,end per dim (null = open)
     LOAD_MODULE_CONST,  // operand = names index  (module.member access)
 
     
@@ -134,6 +148,24 @@ enum class Opcode : uint8_t {
     ITER_POP,           // pop iterator off stack at end of loop
 
     
+    // Bitwise (semantics shared with the Evaluator)
+    BIT_AND,
+    BIT_OR,
+    BIT_XOR,
+    SHL,
+    SHR,
+    BIT_NOT,            // unary ~
+
+    MATCH_EQ,           // pop b, pop a, push rhoValuesEqual(a, b) (match-case comparison)
+
+    // Parameter handling / method calls
+    COERCE_LOCAL,       // operand = (slot << 1) | isFloat64: int<->float64 param coercion in place
+    CALL_METHOD,        // operand = names index of the member; argc follows as NOP operand.
+                        //   stack: obj, args... ; vec/mat .map(fn) or record-field call
+
+    // Keyword arguments: names the args of the NEXT CALL_BUILTIN / CALL_MODULE
+    KW_NAMES,           // operand = constants index of a string "a,,b" (empty = positional)
+
     // Miscellaneous
     NOP,
     HALT
@@ -173,9 +205,20 @@ struct Chunk {
     // Code and data
     
     std::vector<Instruction> code;       ///< Instruction stream
+    std::vector<SourceLocation> locs;    ///< Source position of each instruction (for error messages)
+    SourceLocation curLoc;               ///< Compiler state: location stamped on emitted instructions
+    int labelPos = -1;                   ///< Compiler state: last position some jump targets (blocks peephole fusion)
+    bool runtimeVariadic = false;        ///< Last parameter packs extra args at call time (lambdas)
+    bool variadicIsVec   = false;        ///< ... into a vec (declared `*vec`) instead of an array
     std::vector<RhoValue>    constants;  ///< Constant pool
     std::vector<std::string> names;      ///< String pool (globals, member names, etc.)
     std::vector<RhoType>     paramTypes; ///< Optional declared parameter types
+
+    // VM caches indexed by names[] position, filled lazily at run time.
+    // shortcut: a Chunk is assumed to run in one VM at a time, upgrade to
+    // per-VM tables if chunks are ever shared across VM instances.
+    mutable std::vector<RhoValue*> globalCache;   ///< name -> slot in VM globals_
+    mutable std::vector<const void*> callCache;   ///< name -> resolved builtin/module fn
 
     
     // Upvalue descriptors (for closures)
@@ -216,6 +259,7 @@ struct Chunk {
      */
     int emit(Opcode op, int32_t operand = 0) {
         code.emplace_back(op, operand);
+        locs.push_back(curLoc);
         return static_cast<int>(code.size()) - 1;
     }
 
@@ -232,6 +276,7 @@ struct Chunk {
      * @param jumpIdx Index returned by emitJump().
      */
     void patchJump(int jumpIdx) {
+        labelPos = static_cast<int>(code.size());
         code[jumpIdx].operand = static_cast<int32_t>(code.size());
     }
 
@@ -241,6 +286,7 @@ struct Chunk {
      * @param target   Absolute instruction index to jump to.
      */
     void patchJumpTo(int jumpIdx, int target) {
+        if (target == static_cast<int>(code.size())) labelPos = target;
         code[jumpIdx].operand = static_cast<int32_t>(target);
     }
 
@@ -279,7 +325,7 @@ public:
      */
     explicit RhoIterator(const RhoValue& iterable)
     {
-        std::visit([this](auto&& arg) {
+        rhoVisit([this](auto&& arg) {
             using T = std::decay_t<decltype(arg)>;
 
             //  RangeGenerator (lazy) 
@@ -344,7 +390,7 @@ public:
     
 
     bool hasNext() const {
-        return std::visit([](const auto& s) -> bool {
+        return rhoVisit([](const auto& s) -> bool {
             using S = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<S, RangeSource>)
                 return s.current < s.end;
@@ -363,7 +409,7 @@ public:
 
     RhoValue next() {
         if (!hasNext()) throw RuntimeError("RhoIterator: iterator exhausted");
-        return std::visit([](auto& s) -> RhoValue {
+        return rhoVisit([](auto& s) -> RhoValue {
             using S = std::decay_t<decltype(s)>;
             if constexpr (std::is_same_v<S, RangeSource>)
                 return RhoValue{s.current++};

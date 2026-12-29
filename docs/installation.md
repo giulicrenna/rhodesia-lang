@@ -50,7 +50,7 @@ rhodesia -e 'println("hi from rhodesia")'
 ## What's included
 
 - **`rhodesia` CLI**: REPL + script runner (`./rhodesia`, `./rhodesia file.rho`,
-  `./rhodesia -e "code"`, `./rhodesia --vm file.rho`).
+  `./rhodesia -e "code"`, `./rhodesia --eval file.rho`).
 - **Standard library** (math, stats, numerical, vector, matrix, string,
   mapping, array, io, datetime, net).
 - **`libs/math`** user-space library — imported via `include math` (linear

@@ -151,6 +151,19 @@ public:
         return it->second.find(function) != it->second.end();
     }
 
+    /** Resolve a builtin once so callers can cache the pointer (nodes in the map are stable). */
+    const BuiltinFunc* findFunction(const std::string& name) const {
+        auto it = functions_.find(name);
+        return it == functions_.end() ? nullptr : &it->second;
+    }
+
+    const BuiltinFunc* findModuleFunction(const std::string& module, const std::string& function) const {
+        auto modIt = modules_.find(module);
+        if (modIt == modules_.end()) return nullptr;
+        auto fIt = modIt->second.find(function);
+        return fIt == modIt->second.end() ? nullptr : &fIt->second;
+    }
+
     /**
      * @brief Call a built-in function with positional args already evaluated.
      *        For internal C++ call sites that don't have CallArg to resolve.
@@ -366,7 +379,7 @@ private:
                 throw ArgumentError::wrongCount("norm", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                     return arg.norm();
@@ -384,8 +397,8 @@ private:
                 throw ArgumentError::wrongCount("dot", 2, args.size(), loc);
             }
             
-            auto* v1 = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* v2 = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* v1 = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* v2 = rhoGetIf<Eigen::VectorXd>(&args[1]);
             
             if (!v1 || !v2) {
                 throw ArgumentError("dot", "both arguments must be vec", loc);
@@ -405,7 +418,7 @@ private:
                 throw ArgumentError::wrongCount("transpose", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::MatrixXd>) {
                     return Eigen::MatrixXd(arg.transpose());
@@ -424,7 +437,7 @@ private:
                 throw ArgumentError::wrongCount("inv", 1, args.size(), loc);
             }
             
-            auto* m = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* m = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!m) {
                 throw ArgumentError("inv", "argument must be mat", loc);
             }
@@ -448,7 +461,7 @@ private:
                 throw ArgumentError::wrongCount("sum", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                     return arg.sum();
@@ -470,7 +483,7 @@ private:
                 throw ArgumentError::wrongCount("mean", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                     return arg.mean();
@@ -563,7 +576,7 @@ private:
                 throw ArgumentError::wrongCount("sqrt", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, int64_t>) {
                     return std::sqrt(static_cast<double>(arg));
@@ -585,7 +598,7 @@ private:
                 throw ArgumentError::wrongCount("exp", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, int64_t>) {
                     return std::exp(static_cast<double>(arg));
@@ -607,7 +620,7 @@ private:
                 throw ArgumentError::wrongCount("log", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, int64_t>) {
                     return std::log(static_cast<double>(arg));
@@ -629,7 +642,7 @@ private:
                 throw ArgumentError::wrongCount("abs", 1, args.size(), loc);
             }
             
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, int64_t>) {
                     return std::abs(arg);
@@ -652,7 +665,7 @@ private:
                     throw ArgumentError::wrongCount(name, 1, args.size(), loc);
                 }
 
-                return std::visit([&](auto&& arg) -> RhoValue {
+                return rhoVisit([&](auto&& arg) -> RhoValue {
                     using T = std::decay_t<decltype(arg)>;
                     if constexpr (std::is_same_v<T, int64_t>) {
                         return func(static_cast<double>(arg));
@@ -717,7 +730,7 @@ private:
 
             if (args.size() == 1) {
                 // min(vec) or min(mat)
-                return std::visit([&loc](auto&& arg) -> RhoValue {
+                return rhoVisit([&loc](auto&& arg) -> RhoValue {
                     using T = std::decay_t<decltype(arg)>;
                     if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                         return arg.minCoeff();
@@ -757,7 +770,7 @@ private:
 
             if (args.size() == 1) {
                 // max(vec) or max(mat)
-                return std::visit([&loc](auto&& arg) -> RhoValue {
+                return rhoVisit([&loc](auto&& arg) -> RhoValue {
                     using T = std::decay_t<decltype(arg)>;
                     if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                         return arg.maxCoeff();
@@ -864,7 +877,7 @@ private:
                 throw ArgumentError::wrongCount("rows", 1, args.size(), loc);
             }
             
-            auto* m = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* m = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!m) {
                 throw ArgumentError("rows", "argument must be mat", loc);
             }
@@ -878,7 +891,7 @@ private:
                 throw ArgumentError::wrongCount("cols", 1, args.size(), loc);
             }
             
-            auto* m = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* m = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!m) {
                 throw ArgumentError("cols", "argument must be mat", loc);
             }
@@ -896,7 +909,7 @@ private:
                 return static_cast<int64_t>((*rangeGen)->size());
             }
 
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                     return static_cast<int64_t>(arg.size());
@@ -997,7 +1010,7 @@ private:
                 throw ArgumentError::wrongCount("stats.std", 1, args.size(), loc);
             }
 
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                     if (arg.size() < 2) {
@@ -1028,7 +1041,7 @@ private:
                 throw ArgumentError::wrongCount("stats.var", 1, args.size(), loc);
             }
 
-            return std::visit([&loc](auto&& arg) -> RhoValue {
+            return rhoVisit([&loc](auto&& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                     if (arg.size() < 2) {
@@ -1059,8 +1072,8 @@ private:
                 throw ArgumentError::wrongCount("stats.cov", 2, args.size(), loc);
             }
 
-            auto* v1 = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* v2 = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* v1 = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* v2 = rhoGetIf<Eigen::VectorXd>(&args[1]);
 
             if (!v1 || !v2) {
                 throw ArgumentError("stats.cov", "both arguments must be vec", loc);
@@ -1092,7 +1105,7 @@ private:
                 throw ArgumentError::wrongCount("stats.median", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.median", "argument must be vec", loc);
             }
@@ -1117,7 +1130,7 @@ private:
                 throw ArgumentError::wrongCount("stats.percentile", 2, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.percentile", "first argument must be vec", loc);
             }
@@ -1152,7 +1165,7 @@ private:
                 throw ArgumentError::wrongCount("stats.min", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.min", "argument must be vec", loc);
             }
@@ -1166,7 +1179,7 @@ private:
                 throw ArgumentError::wrongCount("stats.max", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.max", "argument must be vec", loc);
             }
@@ -1180,8 +1193,8 @@ private:
                 throw ArgumentError::wrongCount("stats.corr", 2, args.size(), loc);
             }
 
-            auto* v1 = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* v2 = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* v1 = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* v2 = rhoGetIf<Eigen::VectorXd>(&args[1]);
 
             if (!v1 || !v2) {
                 throw ArgumentError("stats.corr", "both arguments must be vec", loc);
@@ -1216,7 +1229,7 @@ private:
                 throw ArgumentError::wrongCount("stats.skewness", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.skewness", "argument must be vec", loc);
             }
@@ -1244,7 +1257,7 @@ private:
                 throw ArgumentError::wrongCount("stats.kurtosis", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.kurtosis", "argument must be vec", loc);
             }
@@ -1279,7 +1292,7 @@ private:
                 throw ArgumentError::wrongCount("stats.zscore", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("stats.zscore", "argument must be vec", loc);
             }
@@ -1400,7 +1413,7 @@ private:
                 throw ArgumentError::wrongCount("numerical.cumsum", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("numerical.cumsum", "argument must be vec", loc);
             }
@@ -1422,7 +1435,7 @@ private:
                 throw ArgumentError::wrongCount("numerical.cumprod", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("numerical.cumprod", "argument must be vec", loc);
             }
@@ -1444,7 +1457,7 @@ private:
                 throw ArgumentError::wrongCount("numerical.diff", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("numerical.diff", "argument must be vec", loc);
             }
@@ -1468,7 +1481,7 @@ private:
                 throw ArgumentError::wrongCount("numerical.gradient", 2, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("numerical.gradient", "first argument must be vec", loc);
             }
@@ -1504,8 +1517,8 @@ private:
                 throw ArgumentError::wrongCount("numerical.trapz", 2, args.size(), loc);
             }
 
-            auto* y = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* x = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* y = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* x = rhoGetIf<Eigen::VectorXd>(&args[1]);
 
             if (!y || !x) {
                 throw ArgumentError("numerical.trapz", "both arguments must be vec", loc);
@@ -1534,8 +1547,8 @@ private:
                 throw ArgumentError::wrongCount("numerical.simps", 2, args.size(), loc);
             }
 
-            auto* y = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* x = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* y = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* x = rhoGetIf<Eigen::VectorXd>(&args[1]);
 
             if (!y || !x) {
                 throw ArgumentError("numerical.simps", "both arguments must be vec", loc);
@@ -1578,8 +1591,8 @@ private:
                 throw ArgumentError::wrongCount("numerical.interp1d", 3, args.size(), loc);
             }
 
-            auto* x = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* y = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* x = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* y = rhoGetIf<Eigen::VectorXd>(&args[1]);
 
             if (!x || !y) {
                 throw ArgumentError("numerical.interp1d", "first two arguments must be vec", loc);
@@ -1619,7 +1632,7 @@ private:
                 throw ArgumentError::wrongCount("numerical.polyval", 2, args.size(), loc);
             }
 
-            auto* coeffs = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* coeffs = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!coeffs) {
                 throw ArgumentError("numerical.polyval", "first argument must be vec", loc);
             }
@@ -1642,8 +1655,8 @@ private:
                 throw ArgumentError::wrongCount("numerical.polyfit", 3, args.size(), loc);
             }
 
-            auto* x = std::get_if<Eigen::VectorXd>(&args[0]);
-            auto* y = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* x = rhoGetIf<Eigen::VectorXd>(&args[0]);
+            auto* y = rhoGetIf<Eigen::VectorXd>(&args[1]);
 
             if (!x || !y) {
                 throw ArgumentError("numerical.polyfit", "first two arguments must be vec", loc);
@@ -1687,7 +1700,7 @@ private:
                 throw ArgumentError::wrongCount("vec.append", 2, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("vec.append", "first argument must be vec", loc);
             }
@@ -1698,7 +1711,7 @@ private:
                 throw ArgumentError("vec.append", "second argument must be a scalar (int or float64)", loc);
             }
 
-            double value = std::visit([](auto&& arg) -> double {
+            double value = rhoVisit([](auto&& arg) -> double {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, int64_t>) {
                     return static_cast<double>(arg);
@@ -1723,7 +1736,7 @@ private:
                 throw ArgumentError::wrongCount("vec.remove", 2, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("vec.remove", "first argument must be vec", loc);
             }
@@ -1761,7 +1774,7 @@ private:
                 throw ArgumentError::wrongCount("vec.reverse", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("vec.reverse", "argument must be vec", loc);
             }
@@ -1777,7 +1790,7 @@ private:
                 throw ArgumentError::wrongCount("vec.insert", 3, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("vec.insert", "first argument must be vec", loc);
             }
@@ -1798,7 +1811,7 @@ private:
                 throw ArgumentError("vec.insert", "third argument must be a scalar (int or float64)", loc);
             }
 
-            double value = std::visit([](auto&& arg) -> double {
+            double value = rhoVisit([](auto&& arg) -> double {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, int64_t>) {
                     return static_cast<double>(arg);
@@ -1828,7 +1841,7 @@ private:
                 throw ArgumentError::wrongCount("vec.size", 1, args.size(), loc);
             }
 
-            auto* vec = std::get_if<Eigen::VectorXd>(&args[0]);
+            auto* vec = rhoGetIf<Eigen::VectorXd>(&args[0]);
             if (!vec) {
                 throw ArgumentError("vec.size", "argument must be vec", loc);
             }
@@ -1845,12 +1858,12 @@ private:
                 throw ArgumentError::wrongCount("mat.append_row", 2, args.size(), loc);
             }
 
-            auto* mat = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* mat = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!mat) {
                 throw ArgumentError("mat.append_row", "first argument must be mat", loc);
             }
 
-            auto* row = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* row = rhoGetIf<Eigen::VectorXd>(&args[1]);
             if (!row) {
                 throw ArgumentError("mat.append_row", "second argument must be vec", loc);
             }
@@ -1874,12 +1887,12 @@ private:
                 throw ArgumentError::wrongCount("mat.append_col", 2, args.size(), loc);
             }
 
-            auto* mat = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* mat = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!mat) {
                 throw ArgumentError("mat.append_col", "first argument must be mat", loc);
             }
 
-            auto* col = std::get_if<Eigen::VectorXd>(&args[1]);
+            auto* col = rhoGetIf<Eigen::VectorXd>(&args[1]);
             if (!col) {
                 throw ArgumentError("mat.append_col", "second argument must be vec", loc);
             }
@@ -1903,7 +1916,7 @@ private:
                 throw ArgumentError::wrongCount("mat.remove_row", 2, args.size(), loc);
             }
 
-            auto* mat = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* mat = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!mat) {
                 throw ArgumentError("mat.remove_row", "first argument must be mat", loc);
             }
@@ -1941,7 +1954,7 @@ private:
                 throw ArgumentError::wrongCount("mat.remove_col", 2, args.size(), loc);
             }
 
-            auto* mat = std::get_if<Eigen::MatrixXd>(&args[0]);
+            auto* mat = rhoGetIf<Eigen::MatrixXd>(&args[0]);
             if (!mat) {
                 throw ArgumentError("mat.remove_col", "first argument must be mat", loc);
             }
@@ -1992,7 +2005,7 @@ private:
                 throw ArgumentError::wrongCount("string.length", 1, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.length", "argument must be string", loc);
             }
@@ -2006,7 +2019,7 @@ private:
                 throw ArgumentError::wrongCount("string.lower", 1, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.lower", "argument must be string", loc);
             }
@@ -2024,7 +2037,7 @@ private:
                 throw ArgumentError::wrongCount("string.upper", 1, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.upper", "argument must be string", loc);
             }
@@ -2042,7 +2055,7 @@ private:
                 throw ArgumentError::wrongCount("string.substr", 3, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.substr", "first argument must be string", loc);
             }
@@ -2067,8 +2080,8 @@ private:
                 throw ArgumentError::wrongCount("string.find", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* substr = std::get_if<std::string>(&args[1]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* substr = rhoGetIf<std::string>(&args[1]);
 
             if (!str || !substr) {
                 throw ArgumentError("string.find", "both arguments must be string", loc);
@@ -2087,9 +2100,9 @@ private:
                 throw ArgumentError::wrongCount("string.replace", 3, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* oldStr = std::get_if<std::string>(&args[1]);
-            auto* newStr = std::get_if<std::string>(&args[2]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* oldStr = rhoGetIf<std::string>(&args[1]);
+            auto* newStr = rhoGetIf<std::string>(&args[2]);
 
             if (!str || !oldStr || !newStr) {
                 throw ArgumentError("string.replace", "all arguments must be string", loc);
@@ -2112,7 +2125,7 @@ private:
                 throw ArgumentError::wrongCount("string.trim", 1, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.trim", "argument must be string", loc);
             }
@@ -2138,8 +2151,8 @@ private:
                 throw ArgumentError::wrongCount("string.startswith", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* prefix = std::get_if<std::string>(&args[1]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* prefix = rhoGetIf<std::string>(&args[1]);
 
             if (!str || !prefix) {
                 throw ArgumentError("string.startswith", "both arguments must be string", loc);
@@ -2158,8 +2171,8 @@ private:
                 throw ArgumentError::wrongCount("string.endswith", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* suffix = std::get_if<std::string>(&args[1]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* suffix = rhoGetIf<std::string>(&args[1]);
 
             if (!str || !suffix) {
                 throw ArgumentError("string.endswith", "both arguments must be string", loc);
@@ -2178,8 +2191,8 @@ private:
                 throw ArgumentError::wrongCount("string.contains", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* substr = std::get_if<std::string>(&args[1]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* substr = rhoGetIf<std::string>(&args[1]);
 
             if (!str || !substr) {
                 throw ArgumentError("string.contains", "both arguments must be string", loc);
@@ -2195,8 +2208,8 @@ private:
                 throw ArgumentError::wrongCount("string.split", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* delim = std::get_if<std::string>(&args[1]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* delim = rhoGetIf<std::string>(&args[1]);
 
             if (!str || !delim) {
                 throw ArgumentError("string.split", "both arguments must be string", loc);
@@ -2228,7 +2241,7 @@ private:
                 throw ArgumentError::wrongCount("string.join", 2, args.size(), loc);
             }
 
-            auto* separator = std::get_if<std::string>(&args[1]);
+            auto* separator = rhoGetIf<std::string>(&args[1]);
             if (!separator) {
                 throw ArgumentError("string.join", "second argument must be string", loc);
             }
@@ -2243,7 +2256,7 @@ private:
                 throw ArgumentError::wrongCount("string.reverse", 1, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.reverse", "argument must be string", loc);
             }
@@ -2259,7 +2272,7 @@ private:
                 throw ArgumentError::wrongCount("string.repeat", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.repeat", "first argument must be string", loc);
             }
@@ -2283,7 +2296,7 @@ private:
                 throw ArgumentError::wrongCount("string.at", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.at", "first argument must be string", loc);
             }
@@ -2304,7 +2317,7 @@ private:
 
             std::string result;
             for (const auto& arg : args) {
-                auto* str = std::get_if<std::string>(&arg);
+                auto* str = rhoGetIf<std::string>(&arg);
                 if (!str) {
                     throw ArgumentError("string.concat", "all arguments must be string", loc);
                 }
@@ -2319,7 +2332,7 @@ private:
                 throw ArgumentError::wrongCount("string.isempty", 1, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
             if (!str) {
                 throw ArgumentError("string.isempty", "argument must be string", loc);
             }
@@ -2333,8 +2346,8 @@ private:
                 throw ArgumentError::wrongCount("string.count", 2, args.size(), loc);
             }
 
-            auto* str = std::get_if<std::string>(&args[0]);
-            auto* substr = std::get_if<std::string>(&args[1]);
+            auto* str = rhoGetIf<std::string>(&args[0]);
+            auto* substr = rhoGetIf<std::string>(&args[1]);
 
             if (!str || !substr) {
                 throw ArgumentError("string.count", "both arguments must be string", loc);
@@ -2361,7 +2374,7 @@ private:
         stringModule["to_int"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 1)
                 throw ArgumentError::wrongCount("string.to_int", 1, args.size(), loc);
-            const auto* s = std::get_if<std::string>(&args[0]);
+            const auto* s = rhoGetIf<std::string>(&args[0]);
             if (!s) throw TypeError("string.to_int: argument must be a string", loc);
             try {
                 return static_cast<int64_t>(std::stoll(*s));
@@ -2378,7 +2391,7 @@ private:
         stringModule["to_int_or"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 2)
                 throw ArgumentError::wrongCount("string.to_int_or", 2, args.size(), loc);
-            const auto* s = std::get_if<std::string>(&args[0]);
+            const auto* s = rhoGetIf<std::string>(&args[0]);
             if (!s) throw TypeError("string.to_int_or: first argument must be a string", loc);
             int64_t dflt = toInt(args[1]);
             if (s->empty()) return dflt;
@@ -2400,7 +2413,7 @@ private:
         stringModule["to_float"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 1)
                 throw ArgumentError::wrongCount("string.to_float", 1, args.size(), loc);
-            const auto* s = std::get_if<std::string>(&args[0]);
+            const auto* s = rhoGetIf<std::string>(&args[0]);
             if (!s) throw TypeError("string.to_float: argument must be a string", loc);
             try {
                 return std::stod(*s);
@@ -2420,8 +2433,8 @@ private:
                 return std::to_string(std::get<double>(v));
             if (std::holds_alternative<bool>(v))
                 return std::string(std::get<bool>(v) ? "true" : "false");
-            if (std::holds_alternative<std::string>(v))
-                return std::get<std::string>(v);
+            if (rhoHolds<std::string>(v))
+                return rhoGet<std::string>(v);
             throw TypeError("string.from: cannot convert to string", loc);
         };
 
@@ -2433,7 +2446,7 @@ private:
         stringModule["slice"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 3)
                 throw ArgumentError::wrongCount("string.slice", 3, args.size(), loc);
-            const auto* s = std::get_if<std::string>(&args[0]);
+            const auto* s = rhoGetIf<std::string>(&args[0]);
             if (!s) throw TypeError("string.slice: first argument must be a string", loc);
             int64_t start = toInt(args[1]);
             int64_t end   = toInt(args[2]);
@@ -2465,7 +2478,7 @@ private:
                 throw ArgumentError("mapping.set", "first argument must be map", loc);
             }
 
-            auto* key = std::get_if<std::string>(&args[1]);
+            auto* key = rhoGetIf<std::string>(&args[1]);
             if (!key) {
                 throw ArgumentError("mapping.set", "second argument (key) must be string", loc);
             }
@@ -2485,7 +2498,7 @@ private:
                 throw ArgumentError("mapping.get", "first argument must be map", loc);
             }
 
-            auto* key = std::get_if<std::string>(&args[1]);
+            auto* key = rhoGetIf<std::string>(&args[1]);
             if (!key) {
                 throw ArgumentError("mapping.get", "second argument (key) must be string", loc);
             }
@@ -2504,7 +2517,7 @@ private:
                 throw ArgumentError("mapping.has", "first argument must be map", loc);
             }
 
-            auto* key = std::get_if<std::string>(&args[1]);
+            auto* key = rhoGetIf<std::string>(&args[1]);
             if (!key) {
                 throw ArgumentError("mapping.has", "second argument (key) must be string", loc);
             }
@@ -2523,7 +2536,7 @@ private:
                 throw ArgumentError("mapping.delete", "first argument must be map", loc);
             }
 
-            auto* key = std::get_if<std::string>(&args[1]);
+            auto* key = rhoGetIf<std::string>(&args[1]);
             if (!key) {
                 throw ArgumentError("mapping.delete", "second argument (key) must be string", loc);
             }
@@ -2772,7 +2785,7 @@ private:
             }
 
             if (args.size() == 1) {
-                auto* str = std::get_if<std::string>(&args[0]);
+                auto* str = rhoGetIf<std::string>(&args[0]);
                 if (!str) {
                     throw ArgumentError("io.input", "prompt must be string", loc);
                 }
@@ -2802,8 +2815,8 @@ private:
                 throw ArgumentError::wrongCount("io.open", 2, args.size(), loc);
             }
 
-            auto* filename = std::get_if<std::string>(&args[0]);
-            auto* mode_str = std::get_if<std::string>(&args[1]);
+            auto* filename = rhoGetIf<std::string>(&args[0]);
+            auto* mode_str = rhoGetIf<std::string>(&args[1]);
 
             if (!filename) {
                 throw ArgumentError("io.open", "filename must be string", loc);
@@ -2881,7 +2894,7 @@ private:
             }
 
             int64_t handle = toInt(args[0]);
-            auto* content = std::get_if<std::string>(&args[1]);
+            auto* content = rhoGetIf<std::string>(&args[1]);
 
             if (!content) {
                 throw ArgumentError("io.write", "content must be string", loc);
@@ -3014,7 +3027,7 @@ private:
                 throw ArgumentError::wrongCount("io.exists", 1, args.size(), loc);
             }
 
-            auto* filename = std::get_if<std::string>(&args[0]);
+            auto* filename = rhoGetIf<std::string>(&args[0]);
             if (!filename) {
                 throw ArgumentError("io.exists", "filename must be string", loc);
             }
@@ -3029,7 +3042,7 @@ private:
                 throw ArgumentError::wrongCount("io.remove", 1, args.size(), loc);
             }
 
-            auto* filename = std::get_if<std::string>(&args[0]);
+            auto* filename = rhoGetIf<std::string>(&args[0]);
             if (!filename) {
                 throw ArgumentError("io.remove", "filename must be string", loc);
             }
@@ -3044,7 +3057,7 @@ private:
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("io.lines", 1, args.size(), loc);
             }
-            auto* filename = std::get_if<std::string>(&args[0]);
+            auto* filename = rhoGetIf<std::string>(&args[0]);
             if (!filename) {
                 throw ArgumentError("io.lines", "path must be string", loc);
             }
@@ -3066,7 +3079,7 @@ private:
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("io.read_csv", 1, args.size(), loc);
             }
-            auto* filename = std::get_if<std::string>(&args[0]);
+            auto* filename = rhoGetIf<std::string>(&args[0]);
             if (!filename) {
                 throw ArgumentError("io.read_csv", "path must be string", loc);
             }
@@ -3135,8 +3148,8 @@ private:
             if (args.size() != 2) {
                 throw ArgumentError::wrongCount("io.write_file", 2, args.size(), loc);
             }
-            auto* path = std::get_if<std::string>(&args[0]);
-            auto* content = std::get_if<std::string>(&args[1]);
+            auto* path = rhoGetIf<std::string>(&args[0]);
+            auto* content = rhoGetIf<std::string>(&args[1]);
             if (!path || !content) {
                 throw ArgumentError("io.write_file", "expected (path: str, content: str)", loc);
             }
@@ -3157,7 +3170,7 @@ private:
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("io.read_file", 1, args.size(), loc);
             }
-            auto* path = std::get_if<std::string>(&args[0]);
+            auto* path = rhoGetIf<std::string>(&args[0]);
             if (!path) {
                 throw ArgumentError("io.read_file", "path must be string", loc);
             }
@@ -3175,8 +3188,8 @@ private:
             if (args.size() != 2) {
                 throw ArgumentError::wrongCount("io.append_file", 2, args.size(), loc);
             }
-            auto* path = std::get_if<std::string>(&args[0]);
-            auto* content = std::get_if<std::string>(&args[1]);
+            auto* path = rhoGetIf<std::string>(&args[0]);
+            auto* content = rhoGetIf<std::string>(&args[1]);
             if (!path || !content) {
                 throw ArgumentError("io.append_file", "expected (path: str, content: str)", loc);
             }
@@ -3196,7 +3209,7 @@ private:
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("io.file_size", 1, args.size(), loc);
             }
-            auto* path = std::get_if<std::string>(&args[0]);
+            auto* path = rhoGetIf<std::string>(&args[0]);
             if (!path) {
                 throw ArgumentError("io.file_size", "path must be string", loc);
             }
@@ -3213,7 +3226,7 @@ private:
             if (args.size() != 1) {
                 throw ArgumentError::wrongCount("io.readlines", 1, args.size(), loc);
             }
-            auto* path = std::get_if<std::string>(&args[0]);
+            auto* path = rhoGetIf<std::string>(&args[0]);
             if (!path) {
                 throw ArgumentError("io.readlines", "path must be string", loc);
             }
@@ -3355,7 +3368,7 @@ private:
         dtModule["format"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
             if (args.size() != 2) throw ArgumentError::wrongCount("datetime.format", 2, args.size(), loc);
             auto* rec = std::get_if<std::shared_ptr<RhoRecord>>(&args[0]);
-            auto* fmt = std::get_if<std::string>(&args[1]);
+            auto* fmt = rhoGetIf<std::string>(&args[1]);
             if (!rec) throw ArgumentError("datetime.format", "first argument must be a datetime record", loc);
             if (!fmt) throw ArgumentError("datetime.format", "second argument must be a format string", loc);
 

@@ -1,3 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 *.rho linguist-language=Rust
+
+# Scripts run under WSL/Linux must keep LF endings.
+bench/*.sh text eol=lf

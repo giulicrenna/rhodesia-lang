@@ -15,7 +15,7 @@ Step-by-step walk-throughs for common Rhodesia tasks.
 2. [Data Science](data-science.md) — statistical analysis, ML basics.
 3. [Algorithms](algorithms.md) — numerical algorithms and performance.
 4. [REPL](repl.md) — interactive mode commands and shortcuts.
-5. [Build & Packaging](build.md) — CMake, CPack, Inno Setup, `--vm` flag.
+5. [Build & Packaging](build.md) — CMake, CPack, Inno Setup, `--eval` flag.
 
 If you're new to Rhodesia, start with [Getting Started](../getting-started.md)
 and then read [Basics](basics.md).

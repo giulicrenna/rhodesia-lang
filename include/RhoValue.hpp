@@ -23,6 +23,7 @@
 #endif
 
 #include <variant>
+#include <type_traits>
 #include <string>
 #include <stdexcept>
 #include <sstream>
@@ -165,6 +166,93 @@ class RhoNull;
  * - std::shared_ptr<RhoFunction> (function/lambda with closures)
  * - std::shared_ptr<RhoNull> (null value)
  */
+/**
+ * @brief Owning heap box with value semantics (copy = deep copy).
+ *
+ * The heavy variant alternatives (string, vec, mat) live behind a Box so a
+ * RhoValue stays 24 bytes instead of 40 and scalars copy without touching them.
+ * A moved-from Box reads as a default-constructed T (never null to callers).
+ */
+template <class T>
+class Box {
+public:
+    Box() : p_(std::make_unique<T>()) {}
+    Box(const T& v) : p_(std::make_unique<T>(v)) {}
+    Box(T&& v) : p_(std::make_unique<T>(std::move(v))) {}
+    // const char* (and friends) -> string. Deliberately not for Eigen types: vec <-> mat
+    // convert implicitly there, which would make RhoValue(MatrixXd) ambiguous.
+    template <class U, std::enable_if_t<std::is_same_v<T, std::string> &&
+                                        !std::is_same_v<std::decay_t<U>, Box> &&
+                                        !std::is_same_v<std::decay_t<U>, T> &&
+                                        std::is_convertible_v<U&&, T>, int> = 0>
+    Box(U&& u) : p_(std::make_unique<T>(std::forward<U>(u))) {}
+    Box(const Box& o) : p_(o.p_ ? std::make_unique<T>(*o.p_) : nullptr) {}
+    Box(Box&&) noexcept = default;
+    Box& operator=(const Box& o) {
+        if (this != &o) p_ = o.p_ ? std::make_unique<T>(*o.p_) : nullptr;
+        return *this;
+    }
+    Box& operator=(Box&&) noexcept = default;
+
+    T& get() & { if (!p_) p_ = std::make_unique<T>(); return *p_; }
+    const T& get() const& { return p_ ? *p_ : empty(); }
+    T&& get() && { return std::move(get()); }
+
+    bool operator==(const Box& o) const { return get() == o.get(); }
+
+private:
+    static const T& empty() { static const T e{}; return e; }
+    std::unique_ptr<T> p_;
+};
+
+using StrBox = Box<std::string>;
+using VecBox = Box<Eigen::VectorXd>;
+using MatBox = Box<Eigen::MatrixXd>;
+
+namespace detail {
+template <class T> struct Boxed { using type = T; };
+template <> struct Boxed<std::string>     { using type = StrBox; };
+template <> struct Boxed<Eigen::VectorXd> { using type = VecBox; };
+template <> struct Boxed<Eigen::MatrixXd> { using type = MatBox; };
+template <class T> using BoxedT = typename Boxed<T>::type;
+
+template <class T> struct IsBox : std::false_type {};
+template <class T> struct IsBox<Box<T>> : std::true_type {};
+
+// Boxes unwrap to the value they hold; everything else passes through.
+template <class A>
+decltype(auto) unbox(A&& a) {
+    if constexpr (IsBox<std::decay_t<A>>::value) return std::forward<A>(a).get();
+    else return std::forward<A>(a);
+}
+} // namespace detail
+
+/** std::visit that hands the visitor `std::string&` / `VectorXd&` / `MatrixXd&`, not their boxes. */
+template <class F, class... Vs>
+decltype(auto) rhoVisit(F&& f, Vs&&... vs) {
+    return std::visit(
+        [&f](auto&&... as) -> decltype(auto) {
+            return std::forward<F>(f)(detail::unbox(std::forward<decltype(as)>(as))...);
+        },
+        std::forward<Vs>(vs)...);
+}
+
+/** std::get / get_if / holds_alternative for the boxed alternatives, spelled with the plain type. */
+template <class T, class V>
+decltype(auto) rhoGet(V&& v) {
+    return detail::unbox(std::get<detail::BoxedT<T>>(std::forward<V>(v)));
+}
+template <class T, class V>
+auto rhoGetIf(V* v) {
+    auto* b = std::get_if<detail::BoxedT<T>>(v);
+    using R = std::conditional_t<std::is_const_v<std::remove_pointer_t<decltype(b)>>, const T*, T*>;
+    return b ? static_cast<R>(&b->get()) : static_cast<R>(nullptr);
+}
+template <class T, class V>
+bool rhoHolds(const V& v) {
+    return std::holds_alternative<detail::BoxedT<T>>(v);
+}
+
 using RhoValue = std::variant<
     int64_t,
     int8_t,
@@ -176,9 +264,9 @@ using RhoValue = std::variant<
     uint64_t,
     double,
     bool,
-    std::string,
-    Eigen::VectorXd,
-    Eigen::MatrixXd,
+    StrBox,
+    VecBox,
+    MatBox,
     std::shared_ptr<RhoComplex>,
     std::shared_ptr<RangeGenerator>,
     std::shared_ptr<RhoMap>,
@@ -195,7 +283,7 @@ using RhoValue = std::variant<
  * @brief Get the RhoType of a RhoValue
  */
 inline RhoType getValueType(const RhoValue& value) {
-    return std::visit([](auto&& arg) -> RhoType {
+    return rhoVisit([](auto&& arg) -> RhoType {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, int64_t>)
             return RhoType::Int;
@@ -251,7 +339,7 @@ inline RhoType getValueType(const RhoValue& value) {
  * @throws std::runtime_error if value is not numeric scalar
  */
 inline double toDouble(const RhoValue& value) {
-    return std::visit([](auto&& arg) -> double {
+    return rhoVisit([](auto&& arg) -> double {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, int8_t> ||
                       std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t>)
@@ -271,7 +359,7 @@ inline double toDouble(const RhoValue& value) {
  * @throws std::runtime_error if value is not numeric scalar
  */
 inline int64_t toInt(const RhoValue& value) {
-    return std::visit([](auto&& arg) -> int64_t {
+    return rhoVisit([](auto&& arg) -> int64_t {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, int8_t> ||
                       std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t>)
@@ -306,7 +394,7 @@ inline bool isScalar(const RhoValue& value) {
  * @brief Check if value is numeric (can participate in arithmetic)
  */
 inline bool isNumeric(const RhoValue& value) {
-    return !std::holds_alternative<std::string>(value);
+    return !rhoHolds<std::string>(value);
 }
 
 /**
@@ -316,7 +404,7 @@ inline std::string valueToString(const RhoValue& value, int precision = 6) {
     std::ostringstream oss;
     oss << std::setprecision(precision);
 
-    std::visit([&oss, precision](auto&& arg) {
+    rhoVisit([&oss, precision](auto&& arg) {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, int32_t> ||
                       std::is_same_v<T, int16_t> || std::is_same_v<T, int8_t>) {
@@ -756,6 +844,11 @@ public:
 
     void setParamDescriptors(std::vector<ParamDescriptor> d) { paramDescriptors_ = std::move(d); }
 
+    // VM fast-path caches (owned elsewhere: the Chunk lives in bodyNode_, the
+    // UpvalueBox in the VM registry). nullptr until the VM resolves them.
+    mutable void* vmChunk = nullptr;
+    mutable void* vmUpvalueBox = nullptr;
+
 private:
     std::vector<std::string> params_;  // Parameter names
     std::shared_ptr<void> bodyNode_;   // Lambda body AST node (ExprNode* or BlockNode*)
@@ -940,7 +1033,7 @@ private:
     bool valuesEqual(const RhoValue& a, const RhoValue& b) const {
         if (a.index() != b.index()) return false;
 
-        return std::visit([&b](auto&& arg_a) -> bool {
+        return rhoVisit([&b](auto&& arg_a) -> bool {
             using T = std::decay_t<decltype(arg_a)>;
             if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, int32_t> ||
                           std::is_same_v<T, int16_t> || std::is_same_v<T, int8_t> ||
@@ -948,7 +1041,7 @@ private:
                           std::is_same_v<T, uint16_t> || std::is_same_v<T, uint8_t> ||
                           std::is_same_v<T, double> || std::is_same_v<T, bool> ||
                           std::is_same_v<T, std::string>) {
-                return arg_a == std::get<T>(b);
+                return arg_a == rhoGet<T>(b);
             }
             return false;  // Complex types need pointer comparison
         }, a);

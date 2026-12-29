@@ -490,7 +490,7 @@ inline void registerNetworkModule(
     net["socket"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
         if (args.size() != 2)
             throw ArgumentError::wrongCount("net.socket", 2, args.size(), loc);
-        const auto* host = std::get_if<std::string>(&args[0]);
+        const auto* host = rhoGetIf<std::string>(&args[0]);
         if (!host) throw TypeError("net.socket: host must be a string", loc);
         int64_t h = SocketManager::instance().createSocket(*host, static_cast<int>(toInt(args[1])));
         if (h < 0) throw RuntimeError("net.socket: failed to create socket", loc);
@@ -523,7 +523,7 @@ inline void registerNetworkModule(
     net["send"] = [](const std::vector<RhoValue>& args, SourceLocation loc) -> RhoValue {
         if (args.size() != 2)
             throw ArgumentError::wrongCount("net.send", 2, args.size(), loc);
-        const auto* data = std::get_if<std::string>(&args[1]);
+        const auto* data = rhoGetIf<std::string>(&args[1]);
         if (!data) throw TypeError("net.send: data must be a string", loc);
         return SocketManager::instance().sendData(toInt(args[0]), *data);
     };
@@ -643,7 +643,7 @@ inline void registerNetworkModule(
                                        SourceLocation loc) -> RhoValue {
         if (args.size() != 1)
             throw ArgumentError::wrongCount("net.http_get", 1, args.size(), loc);
-        const auto* url = std::get_if<std::string>(&args[0]);
+        const auto* url = rhoGetIf<std::string>(&args[0]);
         if (!url) throw TypeError("net.http_get: url must be a string", loc);
         try {
             return makeRespRecord(performHttpRequest("GET", *url));
@@ -662,11 +662,11 @@ inline void registerNetworkModule(
                                         SourceLocation loc) -> RhoValue {
         if (args.size() < 1 || args.size() > 2)
             throw ArgumentError::wrongCount("net.http_post", 2, args.size(), loc);
-        const auto* url = std::get_if<std::string>(&args[0]);
+        const auto* url = rhoGetIf<std::string>(&args[0]);
         if (!url) throw TypeError("net.http_post: url must be a string", loc);
         std::string body;
         if (args.size() == 2) {
-            const auto* b = std::get_if<std::string>(&args[1]);
+            const auto* b = rhoGetIf<std::string>(&args[1]);
             if (!b) throw TypeError("net.http_post: body must be a string", loc);
             body = *b;
         }
@@ -688,14 +688,14 @@ inline void registerNetworkModule(
                                             SourceLocation loc) -> RhoValue {
         if (args.size() < 2 || args.size() > 4)
             throw ArgumentError::wrongCount("net.http_request", 2, args.size(), loc);
-        const auto* method = std::get_if<std::string>(&args[0]);
-        const auto* url    = std::get_if<std::string>(&args[1]);
+        const auto* method = rhoGetIf<std::string>(&args[0]);
+        const auto* url    = rhoGetIf<std::string>(&args[1]);
         if (!method) throw TypeError("net.http_request: method must be a string", loc);
         if (!url)    throw TypeError("net.http_request: url must be a string", loc);
 
         std::string body;
         if (args.size() >= 3) {
-            const auto* b = std::get_if<std::string>(&args[2]);
+            const auto* b = rhoGetIf<std::string>(&args[2]);
             if (!b) throw TypeError("net.http_request: body must be a string", loc);
             body = *b;
         }
@@ -705,7 +705,7 @@ inline void registerNetworkModule(
             const auto* hmap = std::get_if<std::shared_ptr<RhoMap>>(&args[3]);
             if (!hmap) throw TypeError("net.http_request: headers must be a map", loc);
             for (auto it = (*hmap)->begin(); it != (*hmap)->end(); ++it) {
-                if (const auto* vs = std::get_if<std::string>(&it->second))
+                if (const auto* vs = rhoGetIf<std::string>(&it->second))
                     extra[it->first] = *vs;
             }
         }

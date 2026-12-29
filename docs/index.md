@@ -63,7 +63,7 @@ println(C)
 - **Networking built-in** — TCP sockets and HTTP/1.1 client via the `net` module, zero extra dependencies.
 - **Module system** — `include mod{symbols}` with selective imports and aliases; user libraries discovered via `info.json`.
 - **REPL** — interactive mode with `help`, `vars`, multi-line input via unbalanced braces.
-- **Bytecode VM** — `--vm` flag runs the same code through a small bytecode VM (faster than the tree-walking interpreter).
+- **Bytecode VM** — scripts run on a bytecode VM by default; `--eval` selects the slower tree-walking interpreter.
 
 ## Community
 

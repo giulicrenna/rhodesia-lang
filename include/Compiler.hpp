@@ -14,11 +14,14 @@
 #include "AST.hpp"
 #include "Bytecode.hpp"
 #include "Builtins.hpp"
+#include "ModuleLoader.hpp"
 
 #include <cassert>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Rhodesia {
@@ -84,15 +87,36 @@ public:
     // Public API
     
 
-    Compiler() = default;
+    /**
+     * @param loader Resolves `include` statements; without one, `include` is rejected.
+     */
+    explicit Compiler(std::shared_ptr<ModuleLoader> loader = nullptr)
+        : loader_(std::move(loader)) {}
 
     /**
      * @brief Compile a full program into the "main" chunk.
      * @return Shared pointer to the main Chunk (ready for the VM).
      */
-    std::shared_ptr<Chunk> compile(ProgramNode& program) {
+    /** True if the program's last statement is a bare expression (see keepResult). */
+    static bool endsWithExpression(const ProgramNode& program) {
+        return !program.statements.empty() &&
+               dynamic_cast<ExprStmtNode*>(program.statements.back().get()) != nullptr;
+    }
+
+    /**
+     * @param keepResult When the last statement is an expression, leave its value
+     *        on the stack so HALT returns it (used by `-e`).
+     */
+    std::shared_ptr<Chunk> compile(ProgramNode& program, bool keepResult = false) {
         pushState("<main>", /*isTopLevel=*/true);
-        program.accept(*this);
+        prescan(program);
+        if (keepResult && endsWithExpression(program)) {
+            for (size_t i = 0; i + 1 < program.statements.size(); ++i)
+                program.statements[i]->accept(*this);
+            static_cast<ExprStmtNode&>(*program.statements.back()).expression->accept(*this);
+        } else {
+            program.accept(*this);
+        }
         chunk().emit(Opcode::HALT);
         return stateStack_.back()->chunk;
     }
@@ -181,6 +205,7 @@ public:
         }
         // 3. Global
         int nameIdx = chunk().addName(node.name);
+        chunk().curLoc = node.location;
         chunk().emit(Opcode::LOAD_GLOBAL, nameIdx);
     }
 
@@ -207,6 +232,7 @@ public:
         node.left->accept(*this);
         node.right->accept(*this);
 
+        chunk().curLoc = node.location;
         switch (node.op) {
             case BinaryOp::Add: chunk().emit(Opcode::ADD); break;
             case BinaryOp::Sub: chunk().emit(Opcode::SUB); break;
@@ -219,6 +245,11 @@ public:
             case BinaryOp::Gt:  chunk().emit(Opcode::GT);  break;
             case BinaryOp::Le:  chunk().emit(Opcode::LE);  break;
             case BinaryOp::Ge:  chunk().emit(Opcode::GE);  break;
+            case BinaryOp::BitAnd: chunk().emit(Opcode::BIT_AND); break;
+            case BinaryOp::BitOr:  chunk().emit(Opcode::BIT_OR);  break;
+            case BinaryOp::BitXor: chunk().emit(Opcode::BIT_XOR); break;
+            case BinaryOp::Shl:    chunk().emit(Opcode::SHL);     break;
+            case BinaryOp::Shr:    chunk().emit(Opcode::SHR);     break;
             default:
                 throw CompilerError("Unexpected binary operator");
         }
@@ -226,15 +257,32 @@ public:
 
     void visit(UnaryOpNode& node) override {
         node.operand->accept(*this);
+        chunk().curLoc = node.location;
         switch (node.op) {
             case UnaryOp::Neg: chunk().emit(Opcode::NEGATE); break;
             case UnaryOp::Not: chunk().emit(Opcode::NOT);    break;
+            case UnaryOp::BitNot: chunk().emit(Opcode::BIT_NOT); break;
         }
+    }
+
+    /** JUMP_IF_FALSE, fused with a just-emitted comparison unless a jump targets the current end. */
+    int emitJumpIfFalse() {
+        Chunk& c = chunk();
+        if (!c.code.empty() && c.labelPos != static_cast<int>(c.code.size())) {
+            Opcode last = c.code.back().op;
+            if (last >= Opcode::EQ && last <= Opcode::GE) {
+                c.code.pop_back();
+                c.locs.pop_back();
+                return c.emitJump(static_cast<Opcode>(
+                    static_cast<int>(Opcode::JUMP_IF_NOT_EQ) + (static_cast<int>(last) - static_cast<int>(Opcode::EQ))));
+            }
+        }
+        return c.emitJump(Opcode::JUMP_IF_FALSE);
     }
 
     void visit(TernaryOpNode& node) override {
         node.condition->accept(*this);
-        int jumpFalse = chunk().emitJump(Opcode::JUMP_IF_FALSE);
+        int jumpFalse = emitJumpIfFalse();
         node.trueExpr->accept(*this);
         int jumpEnd = chunk().emitJump(Opcode::JUMP);
         chunk().patchJump(jumpFalse);
@@ -247,86 +295,127 @@ public:
             for (auto& arg : node.arguments) {
                 arg.value->accept(*this);
             }
+            chunk().curLoc = node.location;
+            emitKwNames(node.arguments);
             int nameIdx = chunk().addName(node.name);
             int argc    = static_cast<int>(node.arguments.size());
             // Encoding: (name_idx << 8) | argc  — matches Bytecode.hpp comment
             int32_t operand = static_cast<int32_t>((nameIdx << 8) | argc);
             chunk().emit(Opcode::CALL_BUILTIN, operand);
-        } else {
-            // Load the callee
-            int nameIdx = resolveLocal(current_, node.name);
-            if (nameIdx != -1) {
-                chunk().emit(Opcode::LOAD_LOCAL, nameIdx);
-            } else {
-                int upvalIdx = resolveUpvalue(current_, node.name);
-                if (upvalIdx != -1) {
-                    chunk().emit(Opcode::LOAD_UPVALUE, upvalIdx);
-                } else {
-                    int gIdx = chunk().addName(node.name);
-                    chunk().emit(Opcode::LOAD_GLOBAL, gIdx);
-                }
-            }
-            for (auto& arg : node.arguments) {
-                arg.value->accept(*this);
-            }
-            chunk().emit(Opcode::CALL, static_cast<int32_t>(node.arguments.size()));
+            return;
         }
+
+        // Bare name imported from a builtin module (`include datetime{now}`)
+        if (moduleImports_.count(node.name) &&
+            resolveLocal(current_, node.name) == -1 && resolveUpvalue(current_, node.name) == -1) {
+            for (auto& arg : node.arguments) arg.value->accept(*this);
+            chunk().curLoc = node.location;
+            emitKwNames(node.arguments);
+            chunk().emit(Opcode::CALL_MODULE, chunk().addName(moduleImports_[node.name]));
+            chunk().emit(Opcode::NOP, static_cast<int32_t>(node.arguments.size()));
+            return;
+        }
+
+        // Load the callee
+        bool isVariable = true;
+        int gIdx = -1;
+        int nameIdx = resolveLocal(current_, node.name);
+        if (nameIdx != -1) {
+            chunk().emit(Opcode::LOAD_LOCAL, nameIdx);
+        } else {
+            int upvalIdx = resolveUpvalue(current_, node.name);
+            if (upvalIdx != -1) {
+                chunk().emit(Opcode::LOAD_UPVALUE, upvalIdx);
+            } else {
+                gIdx = chunk().addName(node.name);
+                isVariable = false;
+            }
+        }
+
+        // A statically known `fun` gets keyword / default / variadic binding.
+        const FunctionDeclNode* decl = nullptr;
+        if (!isVariable) {
+            auto it = funcDecls_.find(node.name);
+            if (it != funcDecls_.end()) decl = it->second;
+        }
+        bool bound = decl && needsBinding(*decl, node.arguments);
+        size_t argc = bound ? decl->params.size() : node.arguments.size();
+
+        // Global callee: reserve the callee slot with a placeholder and let
+        // CALL_GLOBAL fetch the function (no refcount traffic per call).
+        bool fused = !isVariable && argc < 256 && gIdx < (1 << 22);
+        if (!isVariable) {
+            chunk().curLoc = node.location;
+            chunk().emit(fused ? Opcode::PUSH_SLOT : Opcode::LOAD_FUNC, fused ? 0 : gIdx);
+        }
+
+        if (bound) emitBoundArgs(*decl, node.arguments);
+        else for (auto& arg : node.arguments) arg.value->accept(*this);
+
+        chunk().curLoc = node.location;
+        if (fused) chunk().emit(Opcode::CALL_GLOBAL, static_cast<int32_t>((gIdx << 8) | static_cast<int>(argc)));
+        else       chunk().emit(Opcode::CALL, static_cast<int32_t>(argc));
     }
 
     void visit(MemberAccessNode& node) override {
         std::string fullName = node.object + "." + node.member;
+        bool isModule = Builtins::instance().isModule(node.object);
 
-        if (node.arguments.empty()) {
-            // If the object is a known built-in module, emit LOAD_MODULE_CONST.
-            // Otherwise, treat it as a record field access: load the variable
-            // and emit MEMBER_GET.
-            if (Builtins::instance().isModule(node.object)) {
-                int nameIdx = chunk().addName(fullName);
-                chunk().emit(Opcode::LOAD_MODULE_CONST, nameIdx);
-            } else {
-                // Record field access: load the record variable, then get field
-                int localIdx = resolveLocal(current_, node.object);
-                if (localIdx != -1) {
-                    chunk().emit(Opcode::LOAD_LOCAL, localIdx);
-                } else {
-                    int upvalIdx = resolveUpvalue(current_, node.object);
-                    if (upvalIdx != -1) {
-                        chunk().emit(Opcode::LOAD_UPVALUE, upvalIdx);
-                    } else {
-                        int nameIdx = chunk().addName(node.object);
-                        chunk().emit(Opcode::LOAD_GLOBAL, nameIdx);
-                    }
-                }
-                int fieldIdx = chunk().addName(node.member);
-                chunk().emit(Opcode::MEMBER_GET, fieldIdx);
-            }
-        } else {
+        if (isModule && !node.isCalled) {
+            int nameIdx = chunk().addName(fullName);
+            chunk().emit(Opcode::LOAD_MODULE_CONST, nameIdx);
+        } else if (isModule) {
             // Module function call: object.member(args...)
             for (auto& arg : node.arguments) {
                 arg.value->accept(*this);
             }
+            chunk().curLoc = node.location;
+            emitKwNames(node.arguments);
             int nameIdx = chunk().addName(fullName);
             int argc    = static_cast<int>(node.arguments.size());
             // CALL_MODULE: operand = name_idx; argc follows as next instruction operand
             chunk().emit(Opcode::CALL_MODULE, nameIdx);
             chunk().emit(Opcode::NOP, argc); // argc encoded as operand of NOP sentinel
+        } else {
+            // Record field access / method call: load the variable, get the field
+            emitLoad(node.object);
+            if (node.isCalled) {
+                for (auto& arg : node.arguments) {
+                    arg.value->accept(*this);
+                }
+                chunk().curLoc = node.location;
+                chunk().emit(Opcode::CALL_METHOD, chunk().addName(node.member));
+                chunk().emit(Opcode::NOP, static_cast<int32_t>(node.arguments.size()));
+            } else {
+                chunk().emit(Opcode::MEMBER_GET, chunk().addName(node.member));
+            }
         }
     }
 
     void visit(ChainedMemberAccessNode& node) override {
         node.object->accept(*this);               // push record onto stack
         int nameIdx = chunk().addName(node.field);
-        chunk().emit(Opcode::MEMBER_GET, nameIdx); // pop + push field value
+        if (node.isCalled) {
+            for (auto& arg : node.arguments) {
+                arg.value->accept(*this);
+            }
+            chunk().emit(Opcode::CALL_METHOD, nameIdx);
+            chunk().emit(Opcode::NOP, static_cast<int32_t>(node.arguments.size()));
+        } else {
+            chunk().emit(Opcode::MEMBER_GET, nameIdx); // pop + push field value
+        }
     }
 
     void visit(IndexAccessNode& node) override {
         node.target->accept(*this);
         if (node.indices.size() == 1) {
             node.indices[0]->accept(*this);
+            chunk().curLoc = node.location;
             chunk().emit(Opcode::INDEX_GET);
         } else if (node.indices.size() == 2) {
             node.indices[0]->accept(*this);
             node.indices[1]->accept(*this);
+            chunk().curLoc = node.location;
             chunk().emit(Opcode::INDEX_GET_2D);
         } else {
             throw CompilerError("IndexAccessNode: unsupported index count " +
@@ -335,23 +424,16 @@ public:
     }
 
     void visit(SliceNode& node) override {
-        node.target->accept(*this);
-        // Only the first slice spec is compiled here (vector slicing).
-        // Matrix slicing (two specs) would require extended VM support.
         if (node.slices.empty()) {
             throw CompilerError("SliceNode: no slice specifications");
         }
-        const SliceSpec& spec = node.slices[0];
-        int32_t flags = 0;
-        if (spec.start.has_value()) {
-            (*spec.start)->accept(*this);
-            flags |= 1;
+        node.target->accept(*this);
+        for (const SliceSpec& spec : node.slices) {
+            if (spec.start.has_value()) (*spec.start)->accept(*this); else chunk().emit(Opcode::LOAD_NULL);
+            if (spec.end.has_value())   (*spec.end)->accept(*this);   else chunk().emit(Opcode::LOAD_NULL);
         }
-        if (spec.end.has_value()) {
-            (*spec.end)->accept(*this);
-            flags |= 2;
-        }
-        chunk().emit(Opcode::SLICE_GET, flags);
+        chunk().curLoc = node.location;
+        chunk().emit(Opcode::SLICE_ND, static_cast<int32_t>(node.slices.size()));
     }
 
     void visit(LambdaNode& node) override {
@@ -359,11 +441,16 @@ public:
         pushState("<lambda>", /*isTopLevel=*/false);
         CompilerState* lambdaState = current_;
         lambdaState->chunk->arity = static_cast<int>(node.params.size());
+        if (!node.params.empty() && node.params.back().isVariadic) {
+            lambdaState->chunk->runtimeVariadic = true;
+            lambdaState->chunk->variadicIsVec = node.params.back().type.value_or(RhoType::Unknown) == RhoType::Vec;
+        }
 
         // Parameters become the first locals
         for (auto& param : node.params) {
             RhoType paramType = param.type.value_or(RhoType::Unknown);
-            addLocal(param.name, paramType);
+            int slot = addLocal(param.name, paramType);
+            if (!param.isVariadic) emitParamCoerce(slot, paramType);
         }
         lambdaState->chunk->numLocals = static_cast<int>(lambdaState->locals.size());
 
@@ -422,6 +509,7 @@ public:
         if (isGlobalScope()) {
             int nameIdx = chunk().addName(node.name);
             chunk().emit(Opcode::STORE_GLOBAL, nameIdx);
+            globalTypes_[node.name] = node.type;
         } else {
             int localIdx = addLocal(node.name, node.type);
             chunk().emit(Opcode::STORE_LOCAL, localIdx);
@@ -432,27 +520,49 @@ public:
         if (node.indices.empty()) {
             // Simple variable assignment
             node.value->accept(*this);
-            emitStore(node.name);
+            emitStore(node.name, /*typed=*/true);
         } else if (node.indices.size() == 1) {
             // v[i] = value
             emitLoad(node.name);
             node.indices[0]->accept(*this);
             node.value->accept(*this);
+            chunk().curLoc = node.location;
             chunk().emit(Opcode::INDEX_SET);
+            emitStore(node.name);   // value types: store the updated container back
         } else if (node.indices.size() == 2) {
             // m[i, j] = value
             emitLoad(node.name);
             node.indices[0]->accept(*this);
             node.indices[1]->accept(*this);
             node.value->accept(*this);
+            chunk().curLoc = node.location;
             chunk().emit(Opcode::INDEX_SET_2D);
+            emitStore(node.name);
         } else {
             throw CompilerError("AssignmentNode: unsupported index count");
         }
     }
 
     void visit(TupleDestructureNode& node) override {
-        throw std::runtime_error("Tuple destructuring not yet supported in VM mode");
+        // rhs stays on the stack; each target reads rhs[i], coerces and stores.
+        // shortcut: no size-mismatch check (the Evaluator raises one), add a
+        // TUPLE_LEN check opcode if scripts depend on that error.
+        node.rhs->accept(*this);
+        for (size_t i = 0; i < node.targets.size(); ++i) {
+            const auto& t = node.targets[i];
+            chunk().emit(Opcode::DUP);
+            chunk().emit(Opcode::LOAD_CONST, chunk().addConstant(RhoValue{static_cast<int64_t>(i)}));
+            chunk().emit(Opcode::INDEX_GET);
+            if (t.type != RhoType::Unknown && t.type != RhoType::Null)
+                chunk().emit(Opcode::COERCE, static_cast<int32_t>(t.type));
+            if (isGlobalScope()) {
+                chunk().emit(Opcode::STORE_GLOBAL, chunk().addName(t.name));
+                globalTypes_[t.name] = t.type;
+            } else {
+                chunk().emit(Opcode::STORE_LOCAL, addLocal(t.name, t.type));
+            }
+        }
+        chunk().emit(Opcode::POP);
     }
 
     void visit(ExprStmtNode& node) override {
@@ -485,7 +595,8 @@ public:
 
         // Parameters become the first locals in the function chunk
         for (auto& param : node.params) {
-            addLocal(param.name, param.type);
+            int slot = addLocal(param.name, param.type);
+            if (!param.isVariadic) emitParamCoerce(slot, param.type);
         }
         fnState->chunk->numLocals = static_cast<int>(fnState->locals.size());
 
@@ -532,7 +643,7 @@ public:
     void visit(IfStmtNode& node) override {
         node.condition->accept(*this);
 
-        int jumpFalse = chunk().emitJump(Opcode::JUMP_IF_FALSE);
+        int jumpFalse = emitJumpIfFalse();
 
         // Then branch
         for (auto& stmt : node.thenBranch->statements) {
@@ -563,7 +674,7 @@ public:
         current_->loopStart = loopStart;
 
         node.condition->accept(*this);
-        int jumpExit = chunk().emitJump(Opcode::JUMP_IF_FALSE);
+        int jumpExit = emitJumpIfFalse();
 
         // Body
         beginScope();
@@ -711,7 +822,7 @@ public:
                 // DUP scrutinee, compile pattern, compare
                 chunk().emit(Opcode::DUP);
                 matchCase.pattern->accept(*this);
-                chunk().emit(Opcode::EQ);
+                chunk().emit(Opcode::MATCH_EQ);
                 int jumpNextCase = chunk().emitJump(Opcode::JUMP_IF_FALSE);
 
                 // Pattern matched — compile body
@@ -732,13 +843,11 @@ public:
             }
         }
 
-        // Pop the scrutinee (no case matched or after all cases)
-        chunk().emit(Opcode::POP);
-
-        // Patch all end-of-case jumps to here
+        // Every path (matched, wildcard, no match) leaves the scrutinee on the stack
         for (int idx : endJumps) {
             chunk().patchJump(idx);
         }
+        chunk().emit(Opcode::POP);
     }
 
     void visit(UsingNode& node) override {
@@ -765,10 +874,43 @@ public:
         chunk().emit(Opcode::POP);   // discard return value of close
     }
 
-    void visit(IncludeNode& /*node*/) override {
-        // Include is handled at the module level via Builtins singletons.
-        // At bytecode level we emit a NOP since modules are globally accessible.
-        chunk().emit(Opcode::NOP);
+    void visit(IncludeNode& node) override {
+        // Builtin module with no .rho file: bind each requested function to a
+        // wrapper so bare calls (`now()`) keep working.
+        if (node.moduleName == "datetime") {
+            auto& builtins = Builtins::instance();
+            for (const auto& spec : node.symbols) {
+                const std::string imported = spec.getImportedName();
+                if (builtins.isModuleConstant("datetime", spec.symbolName)) {
+                    chunk().emit(Opcode::LOAD_MODULE_CONST, chunk().addName("datetime." + spec.symbolName));
+                    chunk().emit(Opcode::STORE_GLOBAL, chunk().addName(imported));
+                } else {
+                    moduleImports_[imported] = "datetime." + spec.symbolName;
+                }
+            }
+            chunk().emit(Opcode::NOP);
+            return;
+        }
+        if (!loader_)
+            throw CompilerError("include '" + node.moduleName + "' needs a module loader");
+        if (!isGlobalScope())
+            throw CompilerError("include is only supported at top level in the VM");
+
+        // Inline the module's code once; its functions/variables become globals.
+        // shortcut: no namespacing, so private helpers of two modules with the
+        // same name collide; upgrade to per-module name prefixes if that bites.
+        if (includedModules_.insert(node.moduleName).second) {
+            ProgramNode* module = loader_->loadModule(node.moduleName, node.location);
+            prescan(*module);
+            module->accept(*this);
+        }
+        for (const auto& spec : node.symbols) {
+            if (spec.alias.empty() || spec.alias == spec.symbolName) continue;
+            chunk().emit(Opcode::LOAD_GLOBAL, chunk().addName(spec.symbolName));
+            chunk().emit(Opcode::STORE_GLOBAL, chunk().addName(spec.alias));
+            auto it = funcDecls_.find(spec.symbolName);
+            if (it != funcDecls_.end()) funcDecls_[spec.alias] = it->second;
+        }
     }
 
     void visit(ProgramNode& node) override {
@@ -778,6 +920,124 @@ public:
     }
 
 private:
+
+    // Includes, call binding
+
+    std::shared_ptr<ModuleLoader>                         loader_;
+    std::unordered_map<std::string, const FunctionDeclNode*> funcDecls_;
+    std::unordered_set<std::string>                       includedModules_;
+    std::unordered_map<std::string, std::string>          moduleImports_;  ///< bare name -> "module.func" (builtin-module includes)
+
+    /** Record top-level `fun` declarations so calls can be bound before the definition. */
+    void prescan(ProgramNode& program) {
+        for (auto& stmt : program.statements) {
+            if (auto* fn = dynamic_cast<FunctionDeclNode*>(stmt.get()))
+                funcDecls_[fn->name] = fn;
+        }
+    }
+
+    /** Emit KW_NAMES before a builtin/module call when any argument is named. */
+    void emitKwNames(const std::vector<CallArg>& args) {
+        bool any = false;
+        std::string names;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i) names += ',';
+            names += args[i].name;
+            any = any || !args[i].name.empty();
+        }
+        if (any)
+            chunk().emit(Opcode::KW_NAMES, chunk().addConstant(RhoValue{names}));
+    }
+
+    static bool needsBinding(const FunctionDeclNode& decl, const std::vector<CallArg>& args) {
+        if (args.size() != decl.params.size()) return true;
+        for (const auto& a : args) if (!a.name.empty()) return true;
+        for (const auto& p : decl.params) if (p.isVariadic) return true;
+        return false;
+    }
+
+    /** Declared int / float64 params convert the other numeric type at call time (as the Evaluator does). */
+    void emitParamCoerce(int slot, RhoType type) {
+        if (type == RhoType::Int)
+            chunk().emit(Opcode::COERCE_LOCAL, slot << 1);
+        else if (type == RhoType::Float64)
+            chunk().emit(Opcode::COERCE_LOCAL, (slot << 1) | 1);
+    }
+
+    /** Emit a runtime ArgumentError (kept lazy, like the Evaluator, so dead code never fails). */
+    void emitArgError(const std::string& fn, const std::string& msg) {
+        chunk().emit(Opcode::LOAD_CONST, chunk().addConstant(RhoValue{fn + ": " + msg}));
+        chunk().emit(Opcode::THROW);
+    }
+
+    /**
+     * Push one value per parameter of `decl`, in parameter order, binding
+     * keyword args, positional args, variadic packs and defaults like
+     * Evaluator::bindArguments. shortcut: arguments are evaluated in
+     * parameter order, not keyword-first as in the Evaluator; only matters
+     * for argument expressions with side effects.
+     */
+    void emitBoundArgs(const FunctionDeclNode& decl, std::vector<CallArg>& args) {
+        const auto& params = decl.params;
+        std::vector<CallArg*> bound(params.size(), nullptr);
+        std::vector<bool> used(args.size(), false);
+
+        for (size_t ai = 0; ai < args.size(); ++ai) {
+            if (args[ai].name.empty()) continue;
+            size_t pi = 0;
+            while (pi < params.size() && params[pi].name != args[ai].name) ++pi;
+            if (pi == params.size()) {
+                emitArgError(decl.name, "unknown keyword argument '" + args[ai].name + "'");
+                return;
+            }
+            if (bound[pi]) {
+                emitArgError(decl.name, "argument '" + args[ai].name + "' given multiple values");
+                return;
+            }
+            bound[pi] = &args[ai];
+            used[ai] = true;
+        }
+
+        std::vector<CallArg*> positional;
+        for (size_t ai = 0; ai < args.size(); ++ai)
+            if (args[ai].name.empty() && !used[ai]) positional.push_back(&args[ai]);
+
+        size_t cursor = 0;
+        bool sawVariadic = false;
+        std::vector<std::vector<CallArg*>> variadicArgs(params.size());
+        for (size_t pi = 0; pi < params.size(); ++pi) {
+            if (bound[pi]) continue;
+            if (params[pi].isVariadic) {
+                while (cursor < positional.size()) variadicArgs[pi].push_back(positional[cursor++]);
+                sawVariadic = true;
+                continue;
+            }
+            if (cursor < positional.size()) bound[pi] = positional[cursor++];
+            else break;
+        }
+        if (!sawVariadic && cursor < positional.size()) {
+            emitArgError(decl.name, "too many positional arguments (got " +
+                         std::to_string(positional.size()) + ", function has " +
+                         std::to_string(params.size()) + " parameter(s))");
+            return;
+        }
+
+        for (size_t pi = 0; pi < params.size(); ++pi) {
+            if (params[pi].isVariadic && !bound[pi]) {
+                for (auto* a : variadicArgs[pi]) a->value->accept(*this);
+                int n = static_cast<int>(variadicArgs[pi].size());
+                chunk().emit(params[pi].type == RhoType::Vec ? Opcode::BUILD_VEC : Opcode::BUILD_ARR, n);
+            } else if (bound[pi]) {
+                bound[pi]->value->accept(*this);
+            } else if (params[pi].defaultValue) {
+                params[pi].defaultValue->accept(*this);
+            } else {
+                emitArgError(decl.name, "missing required argument '" + params[pi].name + "'");
+                return;
+            }
+        }
+    }
+
     
     // State management
     
@@ -927,10 +1187,23 @@ private:
         chunk().emit(Opcode::LOAD_GLOBAL, nameIdx);
     }
 
-    void emitStore(const std::string& name) {
+    static bool isCheckedType(RhoType t) { return t != RhoType::Unknown && t != RhoType::Null; }
+
+    /**
+     * @param typed Plain assignment `x = v`: check v against the declared type like
+     *        SymbolTable::assign does. shortcut: upvalue (captured) targets and
+     *        globals declared after the function that assigns them are unchecked.
+     */
+    void emitStore(const std::string& name, bool typed = false) {
         int localIdx = resolveLocal(current_, name);
         if (localIdx != -1) {
-            chunk().emit(Opcode::STORE_LOCAL, localIdx);
+            RhoType t = current_->locals[localIdx].type;
+            if (typed && isCheckedType(t)) {
+                chunk().emit(Opcode::STORE_LOCAL_T, (static_cast<int32_t>(t) << 20) | localIdx);
+                chunk().emit(Opcode::NOP, chunk().addName(name));
+            } else {
+                chunk().emit(Opcode::STORE_LOCAL, localIdx);
+            }
             return;
         }
         int upvalIdx = resolveUpvalue(current_, name);
@@ -939,8 +1212,14 @@ private:
             return;
         }
         int nameIdx = chunk().addName(name);
-        chunk().emit(Opcode::STORE_GLOBAL, nameIdx);
+        auto gt = globalTypes_.find(name);
+        if (typed && gt != globalTypes_.end() && isCheckedType(gt->second))
+            chunk().emit(Opcode::STORE_GLOBAL_T, (static_cast<int32_t>(gt->second) << 20) | nameIdx);
+        else
+            chunk().emit(Opcode::STORE_GLOBAL, nameIdx);
     }
+
+    std::unordered_map<std::string, RhoType> globalTypes_;  ///< declared type of top-level variables
 };
 
 } // namespace Rhodesia

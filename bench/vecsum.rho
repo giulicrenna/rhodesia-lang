@@ -1,0 +1,13 @@
+vec: v = math.zeros(3000)
+int: i = 0
+while i < 3000 {
+    v[i] = i * 0.5
+    i = i + 1
+}
+float64: s = 0.0
+i = 0
+while i < 3000 {
+    s = s + v[i]
+    i = i + 1
+}
+println(s)

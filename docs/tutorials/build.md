@@ -55,14 +55,14 @@ The interpreter has two execution engines:
 
 | Mode | Flag | Notes |
 |---|---|---|
-| Tree-walking | (default) | Slowest startup, easiest to debug |
-| Bytecode VM | `--vm` | Faster steady-state; bytecode is compiled once and executed on the VM |
+| Bytecode VM | (default) | Fast; bytecode is compiled once and executed on the VM |
+| Tree-walking | `--eval` | Much slower, easiest to debug; also used by the REPL |
 
 ```bash
-./build/rhodesia script.rho        # tree-walking
-./build/rhodesia --vm script.rho   # bytecode VM
-./build/rhodesia -e "println(1+1)" # inline, tree-walking
-./build/rhodesia --vm -e "println(1+1)"  # inline, bytecode VM
+./build/rhodesia script.rho               # bytecode VM
+./build/rhodesia --eval script.rho        # tree-walking
+./build/rhodesia -e "println(1+1)"        # inline, bytecode VM
+./build/rhodesia --eval -e "println(1+1)" # inline, tree-walking
 ```
 
 ## Packaging (CPack)
@@ -117,4 +117,4 @@ for the full release flow.
 - [Installation & Editor Setup](../installation.md) — end-user install.
 - [Architecture](../api/architecture.md) — how the lexer / parser / VM fit
   together.
-- [Performance](../api/performance.md) — the `--vm` flag in context.
+- [Performance](../api/performance.md) — the VM and the `--eval` flag in context.

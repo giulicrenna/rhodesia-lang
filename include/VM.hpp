@@ -22,6 +22,7 @@
 #include "RhoValue.hpp"
 #include "Builtins.hpp"
 #include "Error.hpp"
+#include "Evaluator.hpp"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -75,6 +76,12 @@ public:
 struct UpvalueBox {
     std::vector<RhoValue> values;
 };
+
+/** Shared null value: avoids a heap allocation per local slot / per null push. */
+inline const RhoValue& nullValue() {
+    static const RhoValue v{std::make_shared<RhoNull>()};
+    return v;
+}
 
 
 // Global registry for UpvalueBox objects (keyed by a monotonically
@@ -131,8 +138,11 @@ inline std::shared_ptr<RhoFunction> makeCompiledFunction(
     // alive independently.
     std::shared_ptr<void> bodyVoid(chunk, static_cast<void*>(chunk.get()));
 
-    return std::make_shared<RhoFunction>(std::move(params), std::move(bodyVoid),
-                                        false, std::move(cl));
+    auto fn = std::make_shared<RhoFunction>(std::move(params), std::move(bodyVoid),
+                                            false, std::move(cl));
+    fn->vmChunk = chunk.get();
+    fn->vmUpvalueBox = box.get();  // registry keeps the box alive forever
+    return fn;
 }
 
 /**
@@ -156,6 +166,8 @@ inline std::shared_ptr<Chunk> compiledChunk(const RhoFunction& f) {
 /**
  * @brief Return the UpvalueBox for a compiled RhoFunction, or nullptr.
  */
+inline UpvalueBox* upvalueBoxRaw(const RhoFunction& f);  // defined below
+
 inline std::shared_ptr<UpvalueBox> upvalueBoxOf(const RhoFunction& f) {
     const auto& cl = f.closure();
     auto it = cl.find("__upvalue_id__");
@@ -169,14 +181,97 @@ inline std::shared_ptr<UpvalueBox> upvalueBoxOf(const RhoFunction& f) {
 }
 
 
+/** Cached raw box pointer (set by makeCompiledFunction); registry lookup otherwise. */
+inline UpvalueBox* upvalueBoxRaw(const RhoFunction& f) {
+    if (f.vmUpvalueBox) return static_cast<UpvalueBox*>(f.vmUpvalueBox);
+    auto box = upvalueBoxOf(f);
+    f.vmUpvalueBox = box.get();  // registry keeps it alive
+    return box.get();
+}
+
+
+// ValueStack
+
+/**
+ * The operand stack. Same interface as the std::vector<RhoValue> it replaces,
+ * except that destroying a scalar is free: std::variant's destructor goes
+ * through a jump table even for ints, which dominated call-heavy code.
+ * Alternatives 0..9 (the integer types, double and bool) are trivially destructible.
+ */
+class ValueStack {
+public:
+    ValueStack() = default;
+    ValueStack(const ValueStack&) = delete;
+    ValueStack& operator=(const ValueStack&) = delete;
+    ~ValueStack() { clear(); ::operator delete(data_); }
+
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    RhoValue& operator[](size_t i) { return data_[i]; }
+    RhoValue& back() { return data_[size_ - 1]; }
+    RhoValue* begin() { return data_; }
+    RhoValue* end() { return data_ + size_; }
+
+    void reserve(size_t n) { if (n > cap_) grow(n); }
+
+    template <class... A>
+    void emplace_back(A&&... a) {
+        if (size_ == cap_) {                 // args may alias an element: build first, then grow
+            RhoValue tmp(std::forward<A>(a)...);
+            grow(cap_ ? cap_ * 2 : 1024);
+            ::new (data_ + size_++) RhoValue(std::move(tmp));
+            return;
+        }
+        ::new (data_ + size_++) RhoValue(std::forward<A>(a)...);
+    }
+    void push_back(RhoValue v) { emplace_back(std::move(v)); }
+
+    void pop_back() { destroy(data_[--size_]); }
+
+    void resize(size_t n, const RhoValue& fill = RhoValue{}) {
+        while (size_ > n) pop_back();
+        if (n > size_) {
+            reserve(n);
+            while (size_ < n) ::new (data_ + size_++) RhoValue(fill);
+        }
+    }
+    void clear() { resize(0); }
+
+    static void destroy(RhoValue& v) { if (v.index() > 9) v.~RhoValue(); }
+
+private:
+    void grow(size_t n) {
+        auto* nd = static_cast<RhoValue*>(::operator new(n * sizeof(RhoValue)));
+        for (size_t i = 0; i < size_; ++i) {
+            ::new (nd + i) RhoValue(std::move(data_[i]));
+            destroy(data_[i]);
+        }
+        ::operator delete(data_);
+        data_ = nd;
+        cap_ = n;
+    }
+
+    RhoValue* data_ = nullptr;
+    size_t    size_ = 0, cap_ = 0;
+};
+
+/** Overwrite a value with a scalar; skips the destructor when the old value is a scalar too. */
+template <class T>
+inline void setScalar(RhoValue& dst, T v) {
+    if (dst.index() <= 9) std::construct_at(&dst, std::in_place_type<T>, v);
+    else dst.emplace<T>(v);
+}
+
+
 // CallFrame
 
 
 struct CallFrame {
-    std::shared_ptr<Chunk>    chunk;    ///< Currently executing chunk
-    size_t                    ip;       ///< Instruction pointer (index into chunk->code)
+    Chunk*                    chunk;    ///< Currently executing chunk (kept alive by closure / run() arg)
+    const Instruction*        code;     ///< chunk->code.data(), cached for fetch()
+    size_t                    ip;       ///< Instruction pointer (index into code)
     size_t                    bp;       ///< Base pointer: index of arg0 on stack_
-    std::shared_ptr<RhoFunction> closure; ///< Current closure (nullptr for top-level)
+    RhoFunction*              closure;  ///< Current closure (nullptr for top-level); kept alive by the callee slot bp-1
 };
 
 
@@ -208,16 +303,19 @@ public:
      */
     RhoValue run(std::shared_ptr<Chunk> mainChunk) {
         stack_.clear();
+        stack_.reserve(1u << 14);
+        frames_.reserve(256);
         frames_.clear();
         tryStack_.clear();
         iterStack_.clear();
 
         // Reserve locals for the main chunk.
         size_t numLocals = static_cast<size_t>(mainChunk->numLocals);
-        stack_.resize(numLocals, RhoValue{std::make_shared<RhoNull>()});
+        stack_.resize(numLocals, nullValue());
 
         frames_.push_back(CallFrame{
-            mainChunk,
+            mainChunk.get(),
+            mainChunk->code.data(),
             /*ip=*/0,
             /*bp=*/0,
             /*closure=*/nullptr
@@ -230,11 +328,16 @@ private:
     
     // VM state
     
-    std::vector<RhoValue>                    stack_;
+    ValueStack                               stack_;
     std::vector<CallFrame>                   frames_;
     std::vector<TryFrame>                    tryStack_;
     std::unordered_map<std::string, RhoValue> globals_;
     std::vector<std::shared_ptr<RhoIterator>> iterStack_;
+    std::vector<RhoValue>                    graveyard_;  ///< overwritten global functions, kept alive
+    std::vector<RhoValue>                    argBuf_;  ///< reused arg vector for builtin calls
+    std::unique_ptr<Evaluator>               evaluator_;
+    size_t                                   returnDepth_ = 0;  ///< frame depth at which RETURN leaves execute()
+    const std::string*                       pendingKw_ = nullptr;  ///< set by KW_NAMES for the next call
 
     
     // Stack helpers
@@ -274,19 +377,171 @@ private:
 
     /** Fetch the current instruction and advance ip. */
     Instruction fetch() {
+        // shortcut: no bounds check; the Compiler terminates every chunk with
+        // HALT / RETURN. Re-add the check if hand-built chunks are ever run.
         CallFrame& cf = frames_.back();
-        if (cf.ip >= cf.chunk->code.size()) {
-            throw VMError("Instruction pointer out of bounds");
-        }
-        return cf.chunk->code[cf.ip++];
+        return cf.code[cf.ip++];
     }
 
     
     // isTruthy
     
 
+    /** push(copy) with a no-visit fast path for the two hot scalar types. */
+    void pushCopy(const RhoValue& v) {
+        if (const auto* i = std::get_if<int64_t>(&v))
+            stack_.emplace_back(std::in_place_type<int64_t>, *i);
+        else if (const auto* d = std::get_if<double>(&v))
+            stack_.emplace_back(std::in_place_type<double>, *d);
+        else
+            stack_.push_back(v);
+    }
+
+    /**
+     * Binary op on the two top stack values, computed in place when both are
+     * int64/double (ADD SUB MUL and comparisons). Returns false to fall back
+     * to the generic path (strings, vec/mat, DIV/MOD, other int widths, ...).
+     */
+    bool fastBinary(Opcode op) {
+        size_t n = stack_.size();
+        if (n < 2) return false;
+        RhoValue& l = stack_[n - 2];
+        const RhoValue& r = stack_[n - 1];
+        const auto* li = std::get_if<int64_t>(&l);
+        const auto* ri = std::get_if<int64_t>(&r);
+        if (li && ri) {
+            int64_t x = *li, y = *ri;
+            switch (op) {
+                case Opcode::ADD: setScalar<int64_t>(l, x + y); break;
+                case Opcode::SUB: setScalar<int64_t>(l, x - y); break;
+                case Opcode::MUL: setScalar<int64_t>(l, x * y); break;
+                case Opcode::DIV:  // `/` is always float64; zero divisor -> Evaluator raises the error
+                    if (y == 0) return false;
+                    setScalar<double>(l, static_cast<double>(x) / static_cast<double>(y));
+                    break;
+                case Opcode::MOD:  // y == -1 excluded: INT64_MIN % -1 overflows
+                    if (y == 0 || y == -1) return false;
+                    setScalar<int64_t>(l, x % y);
+                    break;
+                case Opcode::EQ:  setScalar<bool>(l, x == y); break;
+                case Opcode::NE:  setScalar<bool>(l, x != y); break;
+                case Opcode::LT:  setScalar<bool>(l, x <  y); break;
+                case Opcode::GT:  setScalar<bool>(l, x >  y); break;
+                case Opcode::LE:  setScalar<bool>(l, x <= y); break;
+                case Opcode::GE:  setScalar<bool>(l, x >= y); break;
+                default: return false;
+            }
+            stack_.pop_back();
+            return true;
+        }
+        const auto* ld = std::get_if<double>(&l);
+        const auto* rd = std::get_if<double>(&r);
+        if ((ld || li) && (rd || ri) && (ld || rd)) {
+            double x = ld ? *ld : static_cast<double>(*li);
+            double y = rd ? *rd : static_cast<double>(*ri);
+            switch (op) {
+                case Opcode::ADD: setScalar<double>(l, x + y); break;
+                case Opcode::SUB: setScalar<double>(l, x - y); break;
+                case Opcode::MUL: setScalar<double>(l, x * y); break;
+                case Opcode::DIV:
+                    if (y == 0.0) return false;
+                    setScalar<double>(l, x / y);
+                    break;
+                case Opcode::EQ:  setScalar<bool>(l, x == y); break;
+                case Opcode::NE:  setScalar<bool>(l, x != y); break;
+                case Opcode::LT:  setScalar<bool>(l, x <  y); break;
+                case Opcode::GT:  setScalar<bool>(l, x >  y); break;
+                case Opcode::LE:  setScalar<bool>(l, x <= y); break;
+                case Opcode::GE:  setScalar<bool>(l, x >= y); break;
+                default: return false;
+            }
+            stack_.pop_back();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * CALL_GLOBAL runs a global function without owning it, so an overwritten
+     * function is parked here instead of freed (it may still be on the call stack).
+     */
+    void retireFunction(const RhoValue& old) {
+        if (std::holds_alternative<std::shared_ptr<RhoFunction>>(old)) graveyard_.push_back(old);
+    }
+
+    /** Same rule as SymbolTable::assign: the new value's type must equal the declared one. */
+    static void checkAssignType(RhoType want, const RhoValue& v, const std::string& name) {
+        if (want == RhoType::Int     && std::holds_alternative<int64_t>(v)) return;
+        if (want == RhoType::Float64 && std::holds_alternative<double>(v))  return;
+        RhoType got = getValueType(v);
+        if (got != want)
+            throw TypeError::expectedType("Assignment to '" + name + "'", want, got);
+    }
+
+    /** *dst = pop(), with straight-line code for the hot scalar types. */
+    void popInto(RhoValue& dst) {
+        RhoValue& src = stack_.back();
+        if (const auto* i = std::get_if<int64_t>(&src)) {
+            if (auto* d = std::get_if<int64_t>(&dst)) *d = *i; else setScalar<int64_t>(dst, *i);
+        } else if (const auto* x = std::get_if<double>(&src)) {
+            if (auto* d = std::get_if<double>(&dst)) *d = *x; else setScalar<double>(dst, *x);
+        } else {
+            dst = std::move(src);
+        }
+        stack_.pop_back();
+    }
+
+    /** Pop the top value and return its truthiness (bool fast path). */
+    bool popTruthy() {
+        if (stack_.empty()) throw VMError("Stack underflow");
+        const RhoValue& v = stack_.back();
+        bool t = std::holds_alternative<bool>(v) ? std::get<bool>(v) : isTruthy(v);
+        stack_.pop_back();
+        return t;
+    }
+
+    /** Slot of a global in globals_, cached per chunk name index. nullptr if undefined. */
+    RhoValue* globalSlot(Chunk& c, size_t nameIdx, bool create) {
+        if (nameIdx >= c.names.size())
+            throw VMError("global name index out of range");
+        if (c.globalCache.size() != c.names.size())
+            c.globalCache.assign(c.names.size(), nullptr);
+        RhoValue*& slot = c.globalCache[nameIdx];
+        if (!slot) {
+            const std::string& name = c.names[nameIdx];
+            if (create) {
+                slot = &globals_[name];
+            } else {
+                auto it = globals_.find(name);
+                if (it == globals_.end()) return nullptr;
+                slot = &it->second;  // unordered_map nodes are address-stable
+            }
+        }
+        return slot;
+    }
+
+    /** Cached builtin (module == nullptr-name) or module-function pointer for a names[] index. */
+    const BuiltinFunc* cachedCallable(Chunk& c, size_t nameIdx, bool isModule) {
+        if (c.callCache.size() != c.names.size())
+            c.callCache.assign(c.names.size(), nullptr);
+        const void*& slot = c.callCache[nameIdx];
+        if (!slot) {
+            const std::string& full = c.names[nameIdx];
+            const BuiltinFunc* fn = nullptr;
+            if (isModule) {
+                auto [modName, funcName] = splitDot(full);
+                if (!funcName.empty())
+                    fn = Builtins::instance().findModuleFunction(modName, funcName);
+            } else {
+                fn = Builtins::instance().findFunction(full);
+            }
+            slot = fn;  // stays null (and re-resolved) if not found, so the slow path reports the error
+        }
+        return static_cast<const BuiltinFunc*>(slot);
+    }
+
     bool isTruthy(const RhoValue& value) const {
-        return std::visit([](const auto& arg) -> bool {
+        return rhoVisit([](const auto& arg) -> bool {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, bool>)
                 return arg;
@@ -322,295 +577,107 @@ private:
     
 
     RhoValue applyBinaryOp(Opcode op, const RhoValue& left, const RhoValue& right) {
-        //  Comparison opcodes 
-        if (op == Opcode::EQ || op == Opcode::NE ||
-            op == Opcode::LT || op == Opcode::GT ||
-            op == Opcode::LE || op == Opcode::GE)
-        {
-            return applyComparison(op, left, right);
-        }
-
-        //  Arithmetic 
+        BinaryOp bop;
         switch (op) {
-        case Opcode::ADD: return applyAdd(left, right);
-        case Opcode::SUB: return applySub(left, right);
-        case Opcode::MUL: return applyMul(left, right);
-        case Opcode::DIV: return applyDiv(left, right);
-        case Opcode::MOD: return applyMod(left, right);
-        default:
-            throw VMError("Unknown binary opcode in applyBinaryOp");
+            case Opcode::ADD: bop = BinaryOp::Add; break;
+            case Opcode::SUB: bop = BinaryOp::Sub; break;
+            case Opcode::MUL: bop = BinaryOp::Mul; break;
+            case Opcode::DIV: bop = BinaryOp::Div; break;
+            case Opcode::MOD: bop = BinaryOp::Mod; break;
+            case Opcode::EQ:  bop = BinaryOp::Eq;  break;
+            case Opcode::NE:  bop = BinaryOp::Ne;  break;
+            case Opcode::LT:  bop = BinaryOp::Lt;  break;
+            case Opcode::GT:  bop = BinaryOp::Gt;  break;
+            case Opcode::LE:  bop = BinaryOp::Le;  break;
+            case Opcode::GE:  bop = BinaryOp::Ge;  break;
+            case Opcode::BIT_AND: bop = BinaryOp::BitAnd; break;
+            case Opcode::BIT_OR:  bop = BinaryOp::BitOr;  break;
+            case Opcode::BIT_XOR: bop = BinaryOp::BitXor; break;
+            case Opcode::SHL: bop = BinaryOp::Shl; break;
+            case Opcode::SHR: bop = BinaryOp::Shr; break;
+            default: throw VMError("Unknown binary opcode in applyBinaryOp");
+        }
+        return evaluator().vmBinaryOp(bop, left, right, currentLoc());
+    }
+
+    /**
+     * Call a builtin / module function whose call site used keyword arguments.
+     * `namesCsv` has one comma-separated entry per argument (empty = positional);
+     * Builtins::resolveArgs does the name -> position mapping, so semantics match
+     * the Evaluator exactly.
+     */
+    RhoValue callWithNames(const std::string& fullName, bool isModule,
+                           const std::string& namesCsv, std::vector<RhoValue>& vals) {
+        static const auto dummy = std::make_shared<NullLiteralNode>();
+        std::vector<CallArg> callArgs;
+        size_t start = 0;
+        for (size_t i = 0; i <= namesCsv.size(); ++i) {
+            if (i == namesCsv.size() || namesCsv[i] == ',') {
+                callArgs.emplace_back(namesCsv.substr(start, i - start), dummy);
+                start = i + 1;
+            }
+        }
+        if (callArgs.size() != vals.size())
+            throw VMError("keyword argument bookkeeping mismatch");
+        size_t next = 0;
+        ArgEvaluator evalArg = [&](ExprNode&) { return vals[next++]; };
+        if (!isModule)
+            return Builtins::instance().call(fullName, callArgs, evalArg);
+        auto [modName, funcName] = splitDot(fullName);
+        return Builtins::instance().callModule(modName, funcName, callArgs, evalArg);
+    }
+
+    /**
+     * Call any function value from C++ (used by .map and similar), running a
+     * nested dispatch loop for bytecode functions until that call returns.
+     * shortcut: a try/catch in an outer frame does not catch errors raised
+     * inside the nested call; they propagate as C++ exceptions instead.
+     */
+    RhoValue callValue(const RhoValue& fn, const std::vector<RhoValue>& args) {
+        size_t depth = frames_.size();
+        push(fn);
+        for (const auto& a : args) push(a);
+        callFunction(stack_[stack_.size() - args.size() - 1], static_cast<int>(args.size()));
+        if (frames_.size() == depth) return pop();  // native: result already pushed
+        size_t saved = returnDepth_;
+        returnDepth_ = depth;
+        try {
+            RhoValue r = execute();
+            returnDepth_ = saved;
+            return r;
+        } catch (...) {
+            returnDepth_ = saved;
+            throw;
         }
     }
 
-    //  ADD 
-    RhoValue applyAdd(const RhoValue& left, const RhoValue& right) {
-        // Fast path: most common numeric combinations avoid std::visit overhead
-        if (const auto* l = std::get_if<int64_t>(&left)) {
-            if (const auto* r = std::get_if<int64_t>(&right)) return *l + *r;
-            if (const auto* r = std::get_if<double>(&right))  return static_cast<double>(*l) + *r;
+    /** vec/mat .map(fn): apply fn to every element, as Evaluator::applyVecMap does. */
+    RhoValue vecMap(const RhoValue& recv, const RhoValue& fn) {
+        if (const auto* v = rhoGetIf<Eigen::VectorXd>(&recv)) {
+            Eigen::VectorXd out(v->size());
+            for (Eigen::Index i = 0; i < v->size(); ++i)
+                out(i) = toDouble(callValue(fn, {RhoValue{(*v)(i)}}));
+            return out;
         }
-        if (const auto* l = std::get_if<double>(&left)) {
-            if (const auto* r = std::get_if<double>(&right))  return *l + *r;
-            if (const auto* r = std::get_if<int64_t>(&right)) return *l + static_cast<double>(*r);
-        }
-        // Slow path: handles strings, vectors, matrices, and other types
-        return std::visit([](const auto& l, const auto& r) -> RhoValue {
-            using L = std::decay_t<decltype(l)>;
-            using R = std::decay_t<decltype(r)>;
-
-            // int + int -> int
-            if constexpr (std::is_same_v<L, int64_t> && std::is_same_v<R, int64_t>)
-                return l + r;
-            // mixed numeric -> double
-            else if constexpr ((std::is_arithmetic_v<L> && !std::is_same_v<L, bool>) &&
-                               (std::is_arithmetic_v<R> && !std::is_same_v<R, bool>))
-                return static_cast<double>(l) + static_cast<double>(r);
-            // string + anything -> string
-            else if constexpr (std::is_same_v<L, std::string>)
-                return l + valueToString(RhoValue{r});
-            else if constexpr (std::is_same_v<R, std::string>)
-                return valueToString(RhoValue{l}) + r;
-            // vec + vec
-            else if constexpr (std::is_same_v<L, Eigen::VectorXd> && std::is_same_v<R, Eigen::VectorXd>) {
-                if (l.size() != r.size())
-                    throw VMError("Vector size mismatch in '+'");
-                return Eigen::VectorXd(l + r);
-            }
-            // mat + mat
-            else if constexpr (std::is_same_v<L, Eigen::MatrixXd> && std::is_same_v<R, Eigen::MatrixXd>) {
-                if (l.rows() != r.rows() || l.cols() != r.cols())
-                    throw VMError("Matrix dimension mismatch in '+'");
-                return Eigen::MatrixXd(l + r);
-            }
-            else
-                throw VMError("Incompatible types for '+'");
-        }, left, right);
+        const auto& m = rhoGet<Eigen::MatrixXd>(recv);
+        Eigen::MatrixXd out(m.rows(), m.cols());
+        for (Eigen::Index i = 0; i < m.rows(); ++i)
+            for (Eigen::Index j = 0; j < m.cols(); ++j)
+                out(i, j) = toDouble(callValue(fn, {RhoValue{m(i, j)}}));
+        return out;
     }
 
-    //  SUB 
-    RhoValue applySub(const RhoValue& left, const RhoValue& right) {
-        if (const auto* l = std::get_if<int64_t>(&left)) {
-            if (const auto* r = std::get_if<int64_t>(&right)) return *l - *r;
-            if (const auto* r = std::get_if<double>(&right))  return static_cast<double>(*l) - *r;
-        }
-        if (const auto* l = std::get_if<double>(&left)) {
-            if (const auto* r = std::get_if<double>(&right))  return *l - *r;
-            if (const auto* r = std::get_if<int64_t>(&right)) return *l - static_cast<double>(*r);
-        }
-        return std::visit([](const auto& l, const auto& r) -> RhoValue {
-            using L = std::decay_t<decltype(l)>;
-            using R = std::decay_t<decltype(r)>;
-
-            if constexpr (std::is_same_v<L, int64_t> && std::is_same_v<R, int64_t>)
-                return l - r;
-            else if constexpr ((std::is_arithmetic_v<L> && !std::is_same_v<L, bool>) &&
-                               (std::is_arithmetic_v<R> && !std::is_same_v<R, bool>))
-                return static_cast<double>(l) - static_cast<double>(r);
-            else if constexpr (std::is_same_v<L, Eigen::VectorXd> && std::is_same_v<R, Eigen::VectorXd>) {
-                if (l.size() != r.size())
-                    throw VMError("Vector size mismatch in '-'");
-                return Eigen::VectorXd(l - r);
-            }
-            else if constexpr (std::is_same_v<L, Eigen::MatrixXd> && std::is_same_v<R, Eigen::MatrixXd>) {
-                if (l.rows() != r.rows() || l.cols() != r.cols())
-                    throw VMError("Matrix dimension mismatch in '-'");
-                return Eigen::MatrixXd(l - r);
-            }
-            else
-                throw VMError("Incompatible types for '-'");
-        }, left, right);
+    /** Source position of the instruction being executed (for error messages). */
+    SourceLocation currentLoc() const {
+        const CallFrame& cf = frames_.back();
+        size_t i = cf.ip > 0 ? cf.ip - 1 : 0;
+        return i < cf.chunk->locs.size() ? cf.chunk->locs[i] : SourceLocation{};
     }
 
-    //  MUL 
-    RhoValue applyMul(const RhoValue& left, const RhoValue& right) {
-        if (const auto* l = std::get_if<int64_t>(&left)) {
-            if (const auto* r = std::get_if<int64_t>(&right)) return *l * *r;
-            if (const auto* r = std::get_if<double>(&right))  return static_cast<double>(*l) * *r;
-        }
-        if (const auto* l = std::get_if<double>(&left)) {
-            if (const auto* r = std::get_if<double>(&right))  return *l * *r;
-            if (const auto* r = std::get_if<int64_t>(&right)) return *l * static_cast<double>(*r);
-        }
-        return std::visit([](const auto& l, const auto& r) -> RhoValue {
-            using L = std::decay_t<decltype(l)>;
-            using R = std::decay_t<decltype(r)>;
-
-            if constexpr (std::is_same_v<L, int64_t> && std::is_same_v<R, int64_t>)
-                return l * r;
-            else if constexpr ((std::is_arithmetic_v<L> && !std::is_same_v<L, bool>) &&
-                               (std::is_arithmetic_v<R> && !std::is_same_v<R, bool>))
-                return static_cast<double>(l) * static_cast<double>(r);
-            // scalar * vec
-            else if constexpr ((std::is_same_v<L, double> || std::is_same_v<L, int64_t>) &&
-                               std::is_same_v<R, Eigen::VectorXd>)
-                return Eigen::VectorXd(static_cast<double>(l) * r);
-            else if constexpr (std::is_same_v<L, Eigen::VectorXd> &&
-                               (std::is_same_v<R, double> || std::is_same_v<R, int64_t>))
-                return Eigen::VectorXd(l * static_cast<double>(r));
-            // scalar * mat
-            else if constexpr ((std::is_same_v<L, double> || std::is_same_v<L, int64_t>) &&
-                               std::is_same_v<R, Eigen::MatrixXd>)
-                return Eigen::MatrixXd(static_cast<double>(l) * r);
-            else if constexpr (std::is_same_v<L, Eigen::MatrixXd> &&
-                               (std::is_same_v<R, double> || std::is_same_v<R, int64_t>))
-                return Eigen::MatrixXd(l * static_cast<double>(r));
-            // mat * mat
-            else if constexpr (std::is_same_v<L, Eigen::MatrixXd> && std::is_same_v<R, Eigen::MatrixXd>) {
-                if (l.cols() != r.rows())
-                    throw VMError("Matrix dimension mismatch in '*'");
-                return Eigen::MatrixXd(l * r);
-            }
-            // mat * vec
-            else if constexpr (std::is_same_v<L, Eigen::MatrixXd> && std::is_same_v<R, Eigen::VectorXd>) {
-                if (l.cols() != r.size())
-                    throw VMError("Matrix/vector dimension mismatch in '*'");
-                return Eigen::VectorXd(l * r);
-            }
-            else
-                throw VMError("Incompatible types for '*'");
-        }, left, right);
-    }
-
-    //  DIV 
-    RhoValue applyDiv(const RhoValue& left, const RhoValue& right) {
-        if (const auto* l = std::get_if<int64_t>(&left)) {
-            if (const auto* r = std::get_if<int64_t>(&right)) {
-                if (*r == 0) throw VMError("Division by zero");
-                return static_cast<double>(*l) / static_cast<double>(*r);
-            }
-            if (const auto* r = std::get_if<double>(&right)) {
-                if (*r == 0.0) throw VMError("Division by zero");
-                return static_cast<double>(*l) / *r;
-            }
-        }
-        if (const auto* l = std::get_if<double>(&left)) {
-            if (const auto* r = std::get_if<double>(&right)) {
-                if (*r == 0.0) throw VMError("Division by zero");
-                return *l / *r;
-            }
-            if (const auto* r = std::get_if<int64_t>(&right)) {
-                if (*r == 0) throw VMError("Division by zero");
-                return *l / static_cast<double>(*r);
-            }
-        }
-        return std::visit([](const auto& l, const auto& r) -> RhoValue {
-            using L = std::decay_t<decltype(l)>;
-            using R = std::decay_t<decltype(r)>;
-
-            if constexpr ((std::is_arithmetic_v<L> && !std::is_same_v<L, bool>) &&
-                          (std::is_arithmetic_v<R> && !std::is_same_v<R, bool>)) {
-                double divisor = static_cast<double>(r);
-                if (divisor == 0.0) throw VMError("Division by zero");
-                return static_cast<double>(l) / divisor;
-            }
-            else if constexpr (std::is_same_v<L, Eigen::VectorXd> &&
-                               (std::is_same_v<R, double> || std::is_same_v<R, int64_t>)) {
-                double divisor = static_cast<double>(r);
-                if (divisor == 0.0) throw VMError("Division by zero");
-                return Eigen::VectorXd(l / divisor);
-            }
-            else if constexpr (std::is_same_v<L, Eigen::MatrixXd> &&
-                               (std::is_same_v<R, double> || std::is_same_v<R, int64_t>)) {
-                double divisor = static_cast<double>(r);
-                if (divisor == 0.0) throw VMError("Division by zero");
-                return Eigen::MatrixXd(l / divisor);
-            }
-            else
-                throw VMError("Incompatible types for '/'");
-        }, left, right);
-    }
-
-    //  MOD 
-    RhoValue applyMod(const RhoValue& left, const RhoValue& right) {
-        if (!isScalar(left) || !isScalar(right))
-            throw VMError("Modulo requires scalar operands");
-        int64_t r = toInt(right);
-        if (r == 0) throw VMError("Modulo by zero");
-        return toInt(left) % r;
-    }
-
-    //  Comparison 
-    RhoValue applyComparison(Opcode op, const RhoValue& left, const RhoValue& right) {
-        // null == null
-        if (std::holds_alternative<std::shared_ptr<RhoNull>>(left) &&
-            std::holds_alternative<std::shared_ptr<RhoNull>>(right)) {
-            switch (op) {
-            case Opcode::EQ: return true;
-            case Opcode::NE: return false;
-            default: throw VMError("Ordered comparison not supported for null");
-            }
-        }
-
-        // bool == bool
-        if (std::holds_alternative<bool>(left) && std::holds_alternative<bool>(right)) {
-            bool l = std::get<bool>(left);
-            bool r = std::get<bool>(right);
-            switch (op) {
-            case Opcode::EQ: return l == r;
-            case Opcode::NE: return l != r;
-            default: throw VMError("Ordered comparison not supported for bool");
-            }
-        }
-
-        // string == string
-        if (std::holds_alternative<std::string>(left) && std::holds_alternative<std::string>(right)) {
-            const auto& l = std::get<std::string>(left);
-            const auto& r = std::get<std::string>(right);
-            switch (op) {
-            case Opcode::EQ: return l == r;
-            case Opcode::NE: return l != r;
-            case Opcode::LT: return l < r;
-            case Opcode::GT: return l > r;
-            case Opcode::LE: return l <= r;
-            case Opcode::GE: return l >= r;
-            default: break;
-            }
-        }
-
-        // numeric fast path: int vs int (avoids toDouble + std::visit)
-        if (const auto* l = std::get_if<int64_t>(&left)) {
-            if (const auto* r = std::get_if<int64_t>(&right)) {
-                switch (op) {
-                case Opcode::EQ: return *l == *r;
-                case Opcode::NE: return *l != *r;
-                case Opcode::LT: return *l <  *r;
-                case Opcode::GT: return *l >  *r;
-                case Opcode::LE: return *l <= *r;
-                case Opcode::GE: return *l >= *r;
-                default: break;
-                }
-            }
-        }
-        // numeric fast path: double vs double
-        if (const auto* l = std::get_if<double>(&left)) {
-            if (const auto* r = std::get_if<double>(&right)) {
-                switch (op) {
-                case Opcode::EQ: return *l == *r;
-                case Opcode::NE: return *l != *r;
-                case Opcode::LT: return *l <  *r;
-                case Opcode::GT: return *l >  *r;
-                case Opcode::LE: return *l <= *r;
-                case Opcode::GE: return *l >= *r;
-                default: break;
-                }
-            }
-        }
-
-        // numeric slow path: mixed or other scalar types
-        if (!isScalar(left) || !isScalar(right))
-            throw VMError("Comparison requires scalar operands");
-
-        double l = toDouble(left);
-        double r = toDouble(right);
-        switch (op) {
-        case Opcode::EQ: return l == r;
-        case Opcode::NE: return l != r;
-        case Opcode::LT: return l < r;
-        case Opcode::GT: return l > r;
-        case Opcode::LE: return l <= r;
-        case Opcode::GE: return l >= r;
-        default: throw VMError("Unknown comparison opcode");
-        }
+    /** Slow-path operator semantics live in the Evaluator; built on first use. */
+    Evaluator& evaluator() {
+        if (!evaluator_) evaluator_ = std::make_unique<Evaluator>();
+        return *evaluator_;
     }
 
     
@@ -655,69 +722,92 @@ private:
      * and a new CallFrame has been pushed.  The return value will be pushed
      * on top of the stack by RETURN/RETURN_NULL after popping the frame.
      */
-    void callFunction(const RhoValue& callee, int argc) {
-        if (!std::holds_alternative<std::shared_ptr<RhoFunction>>(callee))
+    void callFunction(const RhoValue& calleeVal, int argc) {
+        const auto* fp = std::get_if<std::shared_ptr<RhoFunction>>(&calleeVal);
+        if (!fp)
             throw VMError("Attempt to call a non-function value");
-
-        auto func = std::get<std::shared_ptr<RhoFunction>>(callee);
+        RhoFunction* func = fp->get();
         if (!func)
             throw VMError("Null function value");
 
-        //  Native function 
+        //  Native function
         if (func->isNative()) {
             std::vector<RhoValue> args;
             args.reserve(static_cast<size_t>(argc));
-            // args are at stack[top-argc .. top-1]
             size_t base = stack_.size() - static_cast<size_t>(argc);
             for (int i = 0; i < argc; ++i)
                 args.push_back(stack_[base + static_cast<size_t>(i)]);
-            // Remove callee + args from stack
-            // callee is just below the args
+            // Keep the callee alive while it runs: calleeVal may alias the slot
+            // we are about to drop.
+            std::shared_ptr<RhoFunction> keep = *fp;
             stack_.resize(base - 1); // removes callee too
-            RhoValue result = func->callNative(args);
+            RhoValue result = keep->callNative(args);
             push(std::move(result));
             return;
         }
 
-        //  Compiled function 
-        if (isCompiledFunction(*func)) {
-            auto chunk = compiledChunk(*func);
-            if (!chunk)
-                throw VMError("Compiled function has null chunk");
+        //  Compiled function
+        if (Chunk* chunk = chunkOf(func)) {
+            callCompiled(func, chunk, argc);
+            return;
+        }
 
+        // AST-based lambdas are built by the Evaluator; the VM cannot run them.
+        throw VMError("VM cannot call AST-based lambda functions directly. "
+                      "Only compiled (bytecode) or native functions are supported.");
+    }
+
+    static Chunk* chunkOf(RhoFunction* func) {
+        Chunk* chunk = static_cast<Chunk*>(func->vmChunk);
+        if (!chunk && isCompiledFunction(*func)) {
+            chunk = static_cast<Chunk*>(func->body().get());
+            func->vmChunk = chunk;
+        }
+        return chunk;
+    }
+
+    /** Push a frame for a compiled function; the callee value is already in slot (top - argc - 1). */
+    void callCompiled(RhoFunction* func, Chunk* chunk, int argc) {
+        {
+            if (chunk->runtimeVariadic) {
+                // The last parameter takes every remaining argument.
+                int fixed = chunk->arity - 1;
+                if (argc < fixed)
+                    throw VMError("Arity mismatch: expected at least " + std::to_string(fixed) +
+                                  " args, got " + std::to_string(argc));
+                size_t count = static_cast<size_t>(argc - fixed);
+                size_t first = stack_.size() - count;
+                if (chunk->variadicIsVec) {
+                    Eigen::VectorXd vec(static_cast<Eigen::Index>(count));
+                    for (size_t i = 0; i < count; ++i) vec(static_cast<Eigen::Index>(i)) = toDouble(stack_[first + i]);
+                    stack_.resize(first);
+                    stack_.push_back(RhoValue{vec});
+                } else {
+                    auto arr = std::make_shared<RhoArray>();
+                    for (size_t i = 0; i < count; ++i) arr->push(stack_[first + i]);
+                    stack_.resize(first);
+                    stack_.push_back(RhoValue{arr});
+                }
+                argc = chunk->arity;
+            }
             int expected = chunk->arity;
             if (argc != expected)
                 throw VMError("Arity mismatch: expected " + std::to_string(expected) +
                               " args, got " + std::to_string(argc));
 
-            // Remove the callee from the stack; args remain at the top.
-            // callee is at stack_[stack_.size() - argc - 1]
-            size_t calleeIdx = stack_.size() - static_cast<size_t>(argc) - 1;
-            stack_.erase(stack_.begin() + static_cast<ptrdiff_t>(calleeIdx));
-
-            // bp is now the index of arg0
+            // The callee stays in its stack slot (it keeps the function alive);
+            // bp is the index of arg0, just above it. RETURN drops bp-1 and up.
             size_t bp = stack_.size() - static_cast<size_t>(argc);
 
-            // Extend stack to hold all locals (numLocals >= argc)
             int numLocals = chunk->numLocals;
             if (numLocals < argc)
                 throw VMError("numLocals < argc — malformed chunk");
             size_t extraLocals = static_cast<size_t>(numLocals) - static_cast<size_t>(argc);
             for (size_t i = 0; i < extraLocals; ++i)
-                stack_.push_back(RhoValue{std::make_shared<RhoNull>()});
+                stack_.emplace_back(std::in_place_type<int64_t>, 0);  // cheap placeholder, no refcount
 
-            frames_.push_back(CallFrame{chunk, 0, bp, func});
-            return;
+            frames_.push_back(CallFrame{chunk, chunk->code.data(), 0, bp, func});
         }
-
-        //  AST-based lambda (non-native, non-compiled) 
-        // These are constructed by the Evaluator, not the Compiler.
-        // The VM can still call them by forwarding to the Builtins machinery
-        // would require the Evaluator, which we cannot run here.
-        // We fall back to a best-effort native call if the function happens
-        // to expose a native wrapper; otherwise throw.
-        throw VMError("VM cannot call AST-based lambda functions directly. "
-                      "Only compiled (bytecode) or native functions are supported.");
     }
 
     
@@ -778,235 +868,6 @@ private:
     }
 
     
-    // INDEX_GET helpers
-    
-
-    RhoValue doIndexGet(const RhoValue& container, const RhoValue& idx) {
-        return std::visit([&](const auto& c) -> RhoValue {
-            using C = std::decay_t<decltype(c)>;
-
-            if constexpr (std::is_same_v<C, Eigen::VectorXd>) {
-                size_t i = static_cast<size_t>(toInt(idx));
-                if (i >= static_cast<size_t>(c.size()))
-                    throw VMError("Vector index " + std::to_string(i) + " out of range");
-                return c(static_cast<Eigen::Index>(i));
-            }
-            else if constexpr (std::is_same_v<C, Eigen::MatrixXd>) {
-                // 1-D flat index into matrix (row-major)
-                size_t i = static_cast<size_t>(toInt(idx));
-                Eigen::Index total = c.rows() * c.cols();
-                if (static_cast<Eigen::Index>(i) >= total)
-                    throw VMError("Matrix flat index out of range");
-                return c(static_cast<Eigen::Index>(i) / c.cols(),
-                         static_cast<Eigen::Index>(i) % c.cols());
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoArray>>) {
-                if (!c) throw VMError("Null array");
-                if (std::holds_alternative<std::string>(idx)) {
-                    throw VMError("Array index must be integer, not string");
-                }
-                size_t i = static_cast<size_t>(toInt(idx));
-                return c->get(i);
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoMap>>) {
-                if (!c) throw VMError("Null map");
-                if (!std::holds_alternative<std::string>(idx))
-                    throw VMError("Map key must be a string");
-                return c->get(std::get<std::string>(idx));
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoTuple>>) {
-                if (!c) throw VMError("Null tuple");
-                size_t i = static_cast<size_t>(toInt(idx));
-                return c->get(i);
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoRecord>>) {
-                if (!c) throw VMError("Null record");
-                if (!std::holds_alternative<std::string>(idx))
-                    throw VMError("Record field name must be a string");
-                return c->getField(std::get<std::string>(idx));
-            }
-            else {
-                throw VMError("Type '" + typeToString(getValueType(RhoValue{c})) +
-                              "' does not support indexing");
-            }
-        }, container);
-    }
-
-    RhoValue doIndexGet2D(const RhoValue& container, const RhoValue& idx1, const RhoValue& idx2) {
-        return std::visit([&](const auto& c) -> RhoValue {
-            using C = std::decay_t<decltype(c)>;
-
-            if constexpr (std::is_same_v<C, Eigen::MatrixXd>) {
-                size_t row = static_cast<size_t>(toInt(idx1));
-                size_t col = static_cast<size_t>(toInt(idx2));
-                if (row >= static_cast<size_t>(c.rows()) ||
-                    col >= static_cast<size_t>(c.cols()))
-                    throw VMError("Matrix index out of range");
-                return c(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(col));
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoArray>>) {
-                if (!c) throw VMError("Null array");
-                size_t i = static_cast<size_t>(toInt(idx1));
-                RhoValue inner = c->get(i);
-                return doIndexGet(inner, idx2);
-            }
-            else {
-                throw VMError("2D indexing only supported for matrices and nested arrays");
-            }
-        }, container);
-    }
-
-    
-    // INDEX_SET helpers
-    
-
-    /**
-     * @brief Perform indexed assignment.
-     *
-     * For heap types (RhoArray, RhoMap, RhoRecord) the mutation is in-place.
-     * For value types (VectorXd, MatrixXd) a modified copy is returned and
-     * the caller is responsible for storing it back.
-     *
-     * @return The (possibly modified) container value.
-     */
-    RhoValue doIndexSet(RhoValue container, const RhoValue& idx, const RhoValue& val) {
-        return std::visit([&](auto& c) -> RhoValue {
-            using C = std::decay_t<decltype(c)>;
-
-            if constexpr (std::is_same_v<C, Eigen::VectorXd>) {
-                size_t i = static_cast<size_t>(toInt(idx));
-                if (i >= static_cast<size_t>(c.size()))
-                    throw VMError("Vector index out of range in assignment");
-                c(static_cast<Eigen::Index>(i)) = toDouble(val);
-                return RhoValue{c};
-            }
-            else if constexpr (std::is_same_v<C, Eigen::MatrixXd>) {
-                size_t flat = static_cast<size_t>(toInt(idx));
-                Eigen::Index total = c.rows() * c.cols();
-                if (static_cast<Eigen::Index>(flat) >= total)
-                    throw VMError("Matrix flat index out of range in assignment");
-                c(static_cast<Eigen::Index>(flat) / c.cols(),
-                  static_cast<Eigen::Index>(flat) % c.cols()) = toDouble(val);
-                return RhoValue{c};
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoArray>>) {
-                if (!c) throw VMError("Null array in indexed assignment");
-                size_t i = static_cast<size_t>(toInt(idx));
-                c->set(i, val);
-                return RhoValue{c};
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoMap>>) {
-                if (!c) throw VMError("Null map in indexed assignment");
-                if (!std::holds_alternative<std::string>(idx))
-                    throw VMError("Map key must be a string");
-                c->set(std::get<std::string>(idx), val);
-                return RhoValue{c};
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoRecord>>) {
-                if (!c) throw VMError("Null record in indexed assignment");
-                if (!std::holds_alternative<std::string>(idx))
-                    throw VMError("Record field key must be a string");
-                c->setField(std::get<std::string>(idx), val);
-                return RhoValue{c};
-            }
-            else {
-                throw VMError("Type '" + typeToString(getValueType(RhoValue{c})) +
-                              "' does not support indexed assignment");
-            }
-        }, container);
-    }
-
-    RhoValue doIndexSet2D(RhoValue container, const RhoValue& idx1, const RhoValue& idx2,
-                          const RhoValue& val) {
-        return std::visit([&](auto& c) -> RhoValue {
-            using C = std::decay_t<decltype(c)>;
-
-            if constexpr (std::is_same_v<C, Eigen::MatrixXd>) {
-                size_t row = static_cast<size_t>(toInt(idx1));
-                size_t col = static_cast<size_t>(toInt(idx2));
-                if (row >= static_cast<size_t>(c.rows()) ||
-                    col >= static_cast<size_t>(c.cols()))
-                    throw VMError("Matrix 2D index out of range in assignment");
-                c(static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(col)) = toDouble(val);
-                return RhoValue{c};
-            }
-            else {
-                throw VMError("2D indexed assignment only supported for matrices");
-            }
-        }, container);
-    }
-
-    
-    // SLICE_GET helper
-    
-
-    RhoValue doSliceGet(const RhoValue& container, bool hasStart, bool hasEnd,
-                        int64_t startVal, int64_t endVal) {
-        return std::visit([&](const auto& c) -> RhoValue {
-            using C = std::decay_t<decltype(c)>;
-
-            if constexpr (std::is_same_v<C, Eigen::VectorXd>) {
-                size_t sz = static_cast<size_t>(c.size());
-                auto normIdx = [sz](int64_t idx) -> size_t {
-                    if (idx < 0) {
-                        int64_t n = static_cast<int64_t>(sz) + idx;
-                        return n < 0 ? 0 : static_cast<size_t>(n);
-                    }
-                    return static_cast<size_t>(idx);
-                };
-                size_t s = hasStart ? normIdx(startVal) : 0;
-                size_t e = hasEnd   ? normIdx(endVal)   : sz;
-                if (s > sz) s = sz;
-                if (e > sz) e = sz;
-                if (s >= e) return Eigen::VectorXd(0);
-                return Eigen::VectorXd(c.segment(static_cast<Eigen::Index>(s),
-                                                  static_cast<Eigen::Index>(e - s)));
-            }
-            else if constexpr (std::is_same_v<C, Eigen::MatrixXd>) {
-                // Row slice: return a sub-matrix block (all columns)
-                size_t nr = static_cast<size_t>(c.rows());
-                auto normIdx = [nr](int64_t idx) -> size_t {
-                    if (idx < 0) {
-                        int64_t n = static_cast<int64_t>(nr) + idx;
-                        return n < 0 ? 0 : static_cast<size_t>(n);
-                    }
-                    return static_cast<size_t>(idx);
-                };
-                size_t s = hasStart ? normIdx(startVal) : 0;
-                size_t e = hasEnd   ? normIdx(endVal)   : nr;
-                if (s > nr) s = nr;
-                if (e > nr) e = nr;
-                if (s >= e) return Eigen::MatrixXd(0, c.cols());
-                return Eigen::MatrixXd(c.block(static_cast<Eigen::Index>(s), 0,
-                                               static_cast<Eigen::Index>(e - s), c.cols()));
-            }
-            else if constexpr (std::is_same_v<C, std::shared_ptr<RhoArray>>) {
-                if (!c) throw VMError("Null array in slice");
-                size_t sz = c->size();
-                auto normIdx = [sz](int64_t idx) -> size_t {
-                    if (idx < 0) {
-                        int64_t n = static_cast<int64_t>(sz) + idx;
-                        return n < 0 ? 0 : static_cast<size_t>(n);
-                    }
-                    return static_cast<size_t>(idx);
-                };
-                size_t s = hasStart ? normIdx(startVal) : 0;
-                size_t e = hasEnd   ? normIdx(endVal)   : sz;
-                if (s > sz) s = sz;
-                if (e > sz) e = sz;
-                auto result = std::make_shared<RhoArray>();
-                for (size_t i = s; i < e; ++i)
-                    result->push(c->get(i));
-                return RhoValue{result};
-            }
-            else {
-                throw VMError("Slicing not supported for type '" +
-                              typeToString(getValueType(RhoValue{c})) + "'");
-            }
-        }, container);
-    }
-
-    
     // MAKE_CLOSURE
     
 
@@ -1058,23 +919,44 @@ private:
     
 
     RhoValue execute() {
+        // The try block lives outside the dispatch loop (zero cost when nothing
+        // throws); a caught exception re-enters the loop at the catch handler.
         while (true) {
-            Instruction instr = fetch();
+            try {
+                return dispatch();
+            } catch (UserException& e) {
+                if (!handleException(e.value())) throw;
+            } catch (RuntimeError& e) {
+                if (!handleException(RhoValue{std::string(e.what())})) throw;
+            }
+        }
+    }
+
+    RhoValue dispatch() {
+        // ip/code/bp live in locals; the frame's ip is stored back once per
+        // instruction (error locations and calls read it) and everything is
+        // reloaded after anything that can push/pop frames.
+        CallFrame* cf; const Instruction* code; size_t ip, bp;
+        auto reload = [&]() { cf = &frames_.back(); code = cf->code; ip = cf->ip; bp = cf->bp; };
+        reload();
+        while (true) {
+            Instruction instr = code[ip++];
+            cf->ip = ip;
             Opcode op = instr.op;
             int32_t operand = instr.operand;
 
-            try {
+            {
                 switch (op) {
 
                 case Opcode::LOAD_CONST: {
                     size_t idx = static_cast<size_t>(operand);
                     if (idx >= chunk().constants.size())
                         throw VMError("LOAD_CONST: index out of range");
-                    push(chunk().constants[idx]);
+                    pushCopy(chunk().constants[idx]);
                     break;
                 }
                 case Opcode::LOAD_NULL:
-                    push(RhoValue{std::make_shared<RhoNull>()});
+                    push(nullValue());
                     break;
                 case Opcode::LOAD_TRUE:
                     push(RhoValue{true});
@@ -1084,36 +966,59 @@ private:
                     break;
 
                 case Opcode::LOAD_LOCAL: {
-                    size_t slot = frame().bp + static_cast<size_t>(operand);
+                    size_t slot = bp + static_cast<size_t>(operand);
                     if (slot >= stack_.size())
                         throw VMError("LOAD_LOCAL: slot out of range");
-                    push(stack_[slot]);
+                    pushCopy(stack_[slot]);
                     break;
                 }
                 case Opcode::STORE_LOCAL: {
-                    size_t slot = frame().bp + static_cast<size_t>(operand);
+                    size_t slot = bp + static_cast<size_t>(operand);
                     if (slot >= stack_.size())
                         throw VMError("STORE_LOCAL: slot out of range");
-                    stack_[slot] = pop();
+                    popInto(stack_[slot]);
+                    break;
+                }
+
+                case Opcode::STORE_LOCAL_T: {
+                    RhoType want = static_cast<RhoType>(operand >> 20);
+                    size_t slot = bp + static_cast<size_t>(operand & 0xFFFFF);
+                    int32_t nameIdx = code[ip++].operand; cf->ip = ip;   // the NOP that carries the name
+                    if (slot >= stack_.size())
+                        throw VMError("STORE_LOCAL_T: slot out of range");
+                    checkAssignType(want, stack_.back(), chunk().names[static_cast<size_t>(nameIdx)]);
+                    popInto(stack_[slot]);
+                    break;
+                }
+                case Opcode::STORE_GLOBAL_T: {
+                    RhoType want = static_cast<RhoType>(operand >> 20);
+                    size_t nameIdx = static_cast<size_t>(operand & 0xFFFFF);
+                    if (nameIdx >= chunk().names.size())
+                        throw VMError("STORE_GLOBAL_T: name index out of range");
+                    if (stack_.empty()) throw VMError("Stack underflow");
+                    checkAssignType(want, stack_.back(), chunk().names[nameIdx]);
+                    RhoValue* slot = globalSlot(chunk(), nameIdx, true);
+                    retireFunction(*slot);
+                    popInto(*slot);
                     break;
                 }
 
                 case Opcode::LOAD_UPVALUE: {
                     if (!frame().closure)
                         throw VMError("LOAD_UPVALUE: no active closure");
-                    auto box = upvalueBoxOf(*frame().closure);
+                    auto* box = upvalueBoxRaw(*frame().closure);
                     if (!box)
                         throw VMError("LOAD_UPVALUE: closure has no upvalue box");
                     size_t idx = static_cast<size_t>(operand);
                     if (idx >= box->values.size())
                         throw VMError("LOAD_UPVALUE: index out of range");
-                    push(box->values[idx]);
+                    pushCopy(box->values[idx]);
                     break;
                 }
                 case Opcode::STORE_UPVALUE: {
                     if (!frame().closure)
                         throw VMError("STORE_UPVALUE: no active closure");
-                    auto box = upvalueBoxOf(*frame().closure);
+                    auto* box = upvalueBoxRaw(*frame().closure);
                     if (!box)
                         throw VMError("STORE_UPVALUE: closure has no upvalue box");
                     size_t idx = static_cast<size_t>(operand);
@@ -1123,22 +1028,51 @@ private:
                     break;
                 }
 
+                case Opcode::LOAD_FUNC:
                 case Opcode::LOAD_GLOBAL: {
                     size_t nameIdx = static_cast<size_t>(operand);
                     if (nameIdx >= chunk().names.size())
                         throw VMError("LOAD_GLOBAL: name index out of range");
-                    const std::string& name = chunk().names[nameIdx];
-                    auto it = globals_.find(name);
-                    if (it == globals_.end())
-                        throw VMError("Undefined global variable '" + name + "'");
-                    push(it->second);
+                    RhoValue* slot = globalSlot(chunk(), nameIdx, false);
+                    if (!slot) {
+                        const std::string& missing = chunk().names[nameIdx];
+                        throw (op == Opcode::LOAD_FUNC)
+                            ? RuntimeError::undefinedFunction(missing, currentLoc())
+                            : RuntimeError::undefinedVariable(missing, currentLoc());
+                    }
+                    pushCopy(*slot);
+                    break;
+                }
+                case Opcode::PUSH_SLOT:
+                    stack_.emplace_back(std::in_place_type<int64_t>, 0);
+                    break;
+                case Opcode::CALL_GLOBAL: {
+                    int argc = operand & 0xFF;
+                    size_t nameIdx = static_cast<size_t>(operand >> 8);
+                    RhoValue* g = globalSlot(chunk(), nameIdx, false);
+                    if (!g) throw RuntimeError::undefinedFunction(chunk().names[nameIdx], currentLoc());
+                    if (stack_.size() < static_cast<size_t>(argc) + 1) throw VMError("Stack underflow");
+                    const auto* fp = std::get_if<std::shared_ptr<RhoFunction>>(g);
+                    RhoFunction* f = fp ? fp->get() : nullptr;
+                    Chunk* c = (f && !f->isNative()) ? chunkOf(f) : nullptr;
+                    if (c) {
+                        callCompiled(f, c, argc);   // callee slot keeps its placeholder; globals retire functions, never free them
+                    } else {
+                        RhoValue& slot = stack_[stack_.size() - static_cast<size_t>(argc) - 1];
+                        slot = *g;
+                        callFunction(slot, argc);
+                    }
+                    reload();
                     break;
                 }
                 case Opcode::STORE_GLOBAL: {
                     size_t nameIdx = static_cast<size_t>(operand);
                     if (nameIdx >= chunk().names.size())
                         throw VMError("STORE_GLOBAL: name index out of range");
-                    globals_[chunk().names[nameIdx]] = pop();
+                    RhoValue* slot = globalSlot(chunk(), nameIdx, true);
+                    if (stack_.empty()) throw VMError("Stack underflow");
+                    retireFunction(*slot);
+                    popInto(*slot);
                     break;
                 }
 
@@ -1154,6 +1088,7 @@ private:
                 case Opcode::MUL:
                 case Opcode::DIV:
                 case Opcode::MOD: {
+                    if (fastBinary(op)) break;
                     RhoValue right = pop();
                     RhoValue left  = pop();
                     push(applyBinaryOp(op, left, right));
@@ -1161,18 +1096,22 @@ private:
                 }
                 case Opcode::NEGATE: {
                     RhoValue v = pop();
-                    RhoValue result = std::visit([](const auto& arg) -> RhoValue {
-                        using T = std::decay_t<decltype(arg)>;
-                        if constexpr (std::is_same_v<T, int64_t>)   return -arg;
-                        else if constexpr (std::is_same_v<T, int8_t>)  return static_cast<int8_t>(-arg);
-                        else if constexpr (std::is_same_v<T, int16_t>) return static_cast<int16_t>(-arg);
-                        else if constexpr (std::is_same_v<T, int32_t>) return static_cast<int32_t>(-arg);
-                        else if constexpr (std::is_same_v<T, double>)  return -arg;
-                        else if constexpr (std::is_same_v<T, Eigen::VectorXd>) return Eigen::VectorXd(-arg);
-                        else if constexpr (std::is_same_v<T, Eigen::MatrixXd>) return Eigen::MatrixXd(-arg);
-                        else throw VMError("Cannot negate non-numeric value");
-                    }, v);
-                    push(std::move(result));
+                    push(evaluator().vmUnaryOp(UnaryOp::Neg, v, currentLoc()));
+                    break;
+                }
+                case Opcode::BIT_NOT: {
+                    RhoValue v = pop();
+                    push(evaluator().vmUnaryOp(UnaryOp::BitNot, v, currentLoc()));
+                    break;
+                }
+                case Opcode::BIT_AND:
+                case Opcode::BIT_OR:
+                case Opcode::BIT_XOR:
+                case Opcode::SHL:
+                case Opcode::SHR: {
+                    RhoValue right = pop();
+                    RhoValue left  = pop();
+                    push(applyBinaryOp(op, left, right));
                     break;
                 }
 
@@ -1182,9 +1121,10 @@ private:
                 case Opcode::GT:
                 case Opcode::LE:
                 case Opcode::GE: {
+                    if (fastBinary(op)) break;
                     RhoValue right = pop();
                     RhoValue left  = pop();
-                    push(applyComparison(op, left, right));
+                    push(applyBinaryOp(op, left, right));
                     break;
                 }
 
@@ -1195,34 +1135,53 @@ private:
                 }
 
                 case Opcode::JUMP:
-                    frame().ip = static_cast<size_t>(operand);
+                    ip = static_cast<size_t>(operand);
                     break;
 
-                case Opcode::JUMP_IF_FALSE: {
-                    RhoValue v = pop();
-                    if (!isTruthy(v))
-                        frame().ip = static_cast<size_t>(operand);
+                case Opcode::JUMP_IF_FALSE:
+                    if (!popTruthy())
+                        ip = static_cast<size_t>(operand);
                     break;
-                }
-                case Opcode::JUMP_IF_TRUE: {
-                    RhoValue v = pop();
-                    if (isTruthy(v))
-                        frame().ip = static_cast<size_t>(operand);
+                case Opcode::JUMP_IF_TRUE:
+                    if (popTruthy())
+                        ip = static_cast<size_t>(operand);
+                    break;
+                case Opcode::JUMP_IF_NOT_EQ:
+                case Opcode::JUMP_IF_NOT_NE:
+                case Opcode::JUMP_IF_NOT_LT:
+                case Opcode::JUMP_IF_NOT_GT:
+                case Opcode::JUMP_IF_NOT_LE:
+                case Opcode::JUMP_IF_NOT_GE: {
+                    Opcode cmp = static_cast<Opcode>(static_cast<int>(Opcode::EQ) +
+                        (static_cast<int>(op) - static_cast<int>(Opcode::JUMP_IF_NOT_EQ)));
+                    if (fastBinary(cmp)) {
+                        // fastBinary left a bool on the stack: consume it.
+                        if (!std::get<bool>(stack_.back()))
+                            ip = static_cast<size_t>(operand);
+                        stack_.pop_back();
+                        break;
+                    }
+                    RhoValue right = pop();
+                    RhoValue left  = pop();
+                    if (!isTruthy(applyBinaryOp(cmp, left, right)))
+                        ip = static_cast<size_t>(operand);
                     break;
                 }
                 case Opcode::JUMP_IF_FALSE_PEEK:
                     if (!isTruthy(peek(0)))
-                        frame().ip = static_cast<size_t>(operand);
+                        ip = static_cast<size_t>(operand);
                     break;
                 case Opcode::JUMP_IF_TRUE_PEEK:
                     if (isTruthy(peek(0)))
-                        frame().ip = static_cast<size_t>(operand);
+                        ip = static_cast<size_t>(operand);
                     break;
 
                 case Opcode::CALL: {
                     int argc = operand;
-                    RhoValue callee = stack_[stack_.size() - static_cast<size_t>(argc) - 1];
-                    callFunction(callee, argc);
+                    if (stack_.size() < static_cast<size_t>(argc) + 1)
+                        throw VMError("Stack underflow");
+                    callFunction(stack_[stack_.size() - static_cast<size_t>(argc) - 1], argc);
+                    reload();
                     // If callFunction pushed a result (native) we continue;
                     // for compiled functions the new frame will run on next iteration.
                     break;
@@ -1236,13 +1195,25 @@ private:
                         throw VMError("CALL_BUILTIN: name index out of range");
                     const std::string& name = chunk().names[static_cast<size_t>(nameIdx)];
 
-                    std::vector<RhoValue> args;
-                    args.resize(static_cast<size_t>(argc));
-                    for (int i = argc - 1; i >= 0; --i) {
-                        args[static_cast<size_t>(i)] = pop();
+                    if (stack_.size() < static_cast<size_t>(argc))
+                        throw VMError("Stack underflow");
+                    const BuiltinFunc* fn = cachedCallable(chunk(), static_cast<size_t>(nameIdx), false);
+                    size_t base = stack_.size() - static_cast<size_t>(argc);
+                    argBuf_.assign(std::make_move_iterator(stack_.begin() + static_cast<ptrdiff_t>(base)),
+                                   std::make_move_iterator(stack_.end()));
+                    stack_.resize(base);
+                    RhoValue result;
+                    if (pendingKw_) {
+                        const std::string* names = pendingKw_;
+                        pendingKw_ = nullptr;
+                        result = callWithNames(name, false, *names, argBuf_);
+                    } else {
+                        result = fn ? (*fn)(argBuf_, currentLoc())
+                                    : Builtins::instance().call(name, argBuf_, currentLoc());
                     }
-                    RhoValue result = Builtins::instance().call(name, args);
+                    argBuf_.clear();
                     push(std::move(result));
+                    reload();
                     break;
                 }
 
@@ -1254,20 +1225,32 @@ private:
                     const std::string& fullName = chunk().names[static_cast<size_t>(nameIdx)];
 
                     // Read the immediately following instruction for argc.
-                    Instruction argcInstr = fetch();
+                    Instruction argcInstr = code[ip++]; cf->ip = ip;
                     int argc = argcInstr.operand;
 
-                    auto [modName, funcName] = splitDot(fullName);
-                    if (funcName.empty())
-                        throw VMError("CALL_MODULE: name '" + fullName + "' has no '.'");
-
-                    std::vector<RhoValue> args;
-                    args.resize(static_cast<size_t>(argc));
-                    for (int i = argc - 1; i >= 0; --i) {
-                        args[static_cast<size_t>(i)] = pop();
+                    const BuiltinFunc* fn = cachedCallable(chunk(), static_cast<size_t>(nameIdx), true);
+                    if (stack_.size() < static_cast<size_t>(argc))
+                        throw VMError("Stack underflow");
+                    size_t base = stack_.size() - static_cast<size_t>(argc);
+                    argBuf_.assign(std::make_move_iterator(stack_.begin() + static_cast<ptrdiff_t>(base)),
+                                   std::make_move_iterator(stack_.end()));
+                    stack_.resize(base);
+                    RhoValue result;
+                    if (pendingKw_) {
+                        const std::string* names = pendingKw_;
+                        pendingKw_ = nullptr;
+                        result = callWithNames(fullName, true, *names, argBuf_);
+                    } else if (fn) {
+                        result = (*fn)(argBuf_, currentLoc());
+                    } else {
+                        auto [modName, funcName] = splitDot(fullName);
+                        if (funcName.empty())
+                            throw VMError("CALL_MODULE: name '" + fullName + "' has no '.'");
+                        result = Builtins::instance().callModule(modName, funcName, argBuf_, currentLoc());
                     }
-                    RhoValue result = Builtins::instance().callModule(modName, funcName, args);
+                    argBuf_.clear();
                     push(std::move(result));
+                    reload();
                     break;
                 }
 
@@ -1285,33 +1268,39 @@ private:
                 }
 
                 case Opcode::RETURN: {
-                    RhoValue retVal = pop();
-                    size_t prevBp = frame().bp;
+                    size_t prevBp = bp;
                     frames_.pop_back();
 
-                    if (frames_.empty()) {
-                        // Top-level return.
+                    if (frames_.size() == returnDepth_) {
+                        // Top-level return, or the end of a nested callValue().
+                        RhoValue retVal = pop();
+                        if (prevBp > 0) stack_.resize(prevBp - 1);
                         return retVal;
                     }
-                    // callFunction already removed the callee from the stack and
-                    // set bp == index of arg0.  Everything at [bp..] belongs to
-                    // the now-finished call (args + locals + temporaries).
-                    // Truncate back to bp so the caller's stack is clean, then
-                    // push the return value.
+                    // callFunction left the callee at bp-1 and the call's args, locals
+                    // and temporaries at [bp..]. Put the result in the callee's slot
+                    // and drop everything above it.
+                    RhoValue& top = stack_.back();
+                    RhoValue& dst = stack_[prevBp - 1];
+                    if (const auto* i = std::get_if<int64_t>(&top)) setScalar<int64_t>(dst, *i);
+                    else if (const auto* d = std::get_if<double>(&top)) setScalar<double>(dst, *d);
+                    else dst = std::move(top);
                     stack_.resize(prevBp);
-                    push(std::move(retVal));
+                    reload();
                     break;
                 }
 
                 case Opcode::RETURN_NULL: {
-                    size_t prevBp = frame().bp;
+                    size_t prevBp = bp;
                     frames_.pop_back();
 
-                    if (frames_.empty()) {
-                        return RhoValue{std::make_shared<RhoNull>()};
+                    if (frames_.size() == returnDepth_) {
+                        if (prevBp > 0) stack_.resize(prevBp - 1);
+                        return nullValue();
                     }
                     stack_.resize(prevBp);
-                    push(RhoValue{std::make_shared<RhoNull>()});
+                    stack_.back() = nullValue();
+                    reload();
                     break;
                 }
 
@@ -1372,9 +1361,9 @@ private:
                     for (int i = count - 1; i >= 0; --i) {
                         pairs[static_cast<size_t>(i)].val = pop();
                         RhoValue keyVal = pop();
-                        if (!std::holds_alternative<std::string>(keyVal))
+                        if (!rhoHolds<std::string>(keyVal))
                             throw VMError("BUILD_RECORD: key must be a string");
-                        pairs[static_cast<size_t>(i)].key = std::get<std::string>(keyVal);
+                        pairs[static_cast<size_t>(i)].key = rhoGet<std::string>(keyVal);
                     }
                     for (auto& kv : pairs)
                         rec->setField(kv.key, kv.val);
@@ -1403,9 +1392,9 @@ private:
                     for (int i = count - 1; i >= 0; --i) {
                         pairs[static_cast<size_t>(i)].val = pop();
                         RhoValue keyVal = pop();
-                        if (!std::holds_alternative<std::string>(keyVal))
+                        if (!rhoHolds<std::string>(keyVal))
                             throw VMError("BUILD_MAP: key must be a string");
-                        pairs[static_cast<size_t>(i)].key = std::get<std::string>(keyVal);
+                        pairs[static_cast<size_t>(i)].key = rhoGet<std::string>(keyVal);
                     }
                     for (auto& kv : pairs)
                         map->set(kv.key, kv.val);
@@ -1416,25 +1405,27 @@ private:
                 case Opcode::INDEX_GET: {
                     RhoValue idx       = pop();
                     RhoValue container = pop();
-                    push(doIndexGet(container, idx));
+                    const auto* vec = rhoGetIf<Eigen::VectorXd>(&container);
+                    const auto* i   = std::get_if<int64_t>(&idx);
+                    if (vec && i && *i >= 0 && *i < vec->size()) {
+                        push(RhoValue{(*vec)(*i)});   // hot path: vec[i]
+                    } else {
+                        push(evaluator().vmIndexGet(container, {idx}, currentLoc()));
+                    }
                     break;
                 }
                 case Opcode::INDEX_GET_2D: {
                     RhoValue idx2      = pop();
                     RhoValue idx1      = pop();
                     RhoValue container = pop();
-                    push(doIndexGet2D(container, idx1, idx2));
+                    push(evaluator().vmIndexGet(container, {idx1, idx2}, currentLoc()));
                     break;
                 }
                 case Opcode::INDEX_SET: {
                     RhoValue val       = pop();
                     RhoValue idx       = pop();
                     RhoValue container = pop();
-                    RhoValue updated   = doIndexSet(std::move(container), idx, val);
-                    // For value types the caller should store back; here we just push
-                    // the updated container so the next instruction (e.g. STORE_LOCAL)
-                    // can save it.
-                    push(std::move(updated));
+                    push(evaluator().vmIndexSet(container, {idx}, val, currentLoc()));  // compiler stores it back
                     break;
                 }
                 case Opcode::INDEX_SET_2D: {
@@ -1442,8 +1433,7 @@ private:
                     RhoValue idx2      = pop();
                     RhoValue idx1      = pop();
                     RhoValue container = pop();
-                    RhoValue updated   = doIndexSet2D(std::move(container), idx1, idx2, val);
-                    push(std::move(updated));
+                    push(evaluator().vmIndexSet(container, {idx1, idx2}, val, currentLoc()));
                     break;
                 }
                 case Opcode::MEMBER_GET: {
@@ -1463,16 +1453,14 @@ private:
                     }
                     break;
                 }
-                case Opcode::SLICE_GET: {
-                    int32_t flags   = operand;
-                    bool hasEnd     = (flags & 2) != 0;
-                    bool hasStart   = (flags & 1) != 0;
-                    int64_t endVal   = 0;
-                    int64_t startVal = 0;
-                    if (hasEnd)   endVal   = toInt(pop());
-                    if (hasStart) startVal = toInt(pop());
+                case Opcode::SLICE_ND: {
+                    size_t n = static_cast<size_t>(operand) * 2;
+                    if (stack_.size() < n + 1) throw VMError("Stack underflow");
+                    std::vector<RhoValue> bounds(std::make_move_iterator(stack_.end() - static_cast<ptrdiff_t>(n)),
+                                                 std::make_move_iterator(stack_.end()));
+                    stack_.resize(stack_.size() - n);
                     RhoValue container = pop();
-                    push(doSliceGet(container, hasStart, hasEnd, startVal, endVal));
+                    push(evaluator().vmSlice(container, bounds, currentLoc()));
                     break;
                 }
 
@@ -1488,6 +1476,7 @@ private:
                     // Convert to string if not already, for display.
                     // We keep the original value for the catch handler.
                     handleException(std::move(exVal));
+                    reload();
                     break;
                 }
                 case Opcode::SETUP_TRY: {
@@ -1504,7 +1493,7 @@ private:
                     break;
                 case Opcode::CATCH_BIND: {
                     // TOS is the exception value pushed by handleException.
-                    size_t slot = frame().bp + static_cast<size_t>(operand);
+                    size_t slot = bp + static_cast<size_t>(operand);
                     if (slot >= stack_.size())
                         throw VMError("CATCH_BIND: slot out of range");
                     stack_[slot] = pop();
@@ -1521,7 +1510,7 @@ private:
                         throw VMError("ITER_NEXT: iterator stack is empty");
                     auto& iter = iterStack_.back();
                     if (!iter->hasNext()) {
-                        frame().ip = static_cast<size_t>(operand);
+                        ip = static_cast<size_t>(operand);
                     } else {
                         push(iter->next());
                     }
@@ -1531,6 +1520,52 @@ private:
                     if (!iterStack_.empty())
                         iterStack_.pop_back();
                     break;
+
+                case Opcode::MATCH_EQ: {
+                    RhoValue b = pop();
+                    RhoValue a = pop();
+                    push(RhoValue{evaluator().vmValuesEqual(a, b)});
+                    break;
+                }
+                case Opcode::COERCE_LOCAL: {
+                    RhoValue& v = stack_[bp + static_cast<size_t>(operand >> 1)];
+                    if (operand & 1) {
+                        if (const auto* i = std::get_if<int64_t>(&v)) setScalar<double>(v, static_cast<double>(*i));
+                    } else {
+                        if (const auto* d = std::get_if<double>(&v)) setScalar<int64_t>(v, static_cast<int64_t>(*d));
+                    }
+                    break;
+                }
+                case Opcode::CALL_METHOD: {
+                    int argc = code[ip++].operand; cf->ip = ip;
+                    size_t objIdx = stack_.size() - static_cast<size_t>(argc) - 1;
+                    const std::string& member = chunk().names[static_cast<size_t>(operand)];
+                    RhoValue& obj = stack_[objIdx];
+                    if (member == "map" && argc == 1 &&
+                        (rhoHolds<Eigen::VectorXd>(obj) ||
+                         rhoHolds<Eigen::MatrixXd>(obj))) {
+                        RhoValue fn = pop();
+                        RhoValue recv = pop();
+                        push(vecMap(recv, fn));
+                        reload();
+                        break;
+                    }
+                    const auto* rec = std::get_if<std::shared_ptr<RhoRecord>>(&obj);
+                    if (!rec || !*rec)
+                        throw VMError("value of type '" + typeToString(getValueType(obj)) +
+                                      "' has no member '" + member + "'");
+                    RhoValue field = (*rec)->getField(member);
+                    stack_[objIdx] = std::move(field);   // callee slot; args are above it
+                    callFunction(stack_[objIdx], argc);
+                    reload();
+                    break;
+                }
+                case Opcode::KW_NAMES: {
+                    const auto* names = rhoGetIf<std::string>(&chunk().constants[static_cast<size_t>(operand)]);
+                    if (!names) throw VMError("KW_NAMES: constant is not a string");
+                    pendingKw_ = names;
+                    break;
+                }
 
                 case Opcode::NOP:
                     break;
@@ -1545,22 +1580,9 @@ private:
                     throw VMError("Unknown opcode: " +
                                   std::to_string(static_cast<int>(op)));
                 } // end switch
-
-            } catch (UserException& e) {
-                // A C++ UserException from THROW or builtins — try to catch it.
-                if (!handleException(e.value())) {
-                    throw;
-                }
-            } catch (RuntimeError& e) {
-                // Convert to string and try to catch.
-                RhoValue msg{std::string(e.what())};
-                if (!handleException(std::move(msg))) {
-                    throw;
-                }
             }
-
         } // end while(true)
-    } // end execute()
+    } // end dispatch()
 
 }; // class VM
 

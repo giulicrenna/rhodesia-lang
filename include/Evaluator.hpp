@@ -353,9 +353,9 @@ public:
         // Check if this is map access with string key
         if (std::holds_alternative<std::shared_ptr<RhoMap>>(target) && node.indices.size() == 1) {
             node.indices[0]->accept(*this);
-            if (std::holds_alternative<std::string>(result_)) {
+            if (rhoHolds<std::string>(result_)) {
                 auto map = std::get<std::shared_ptr<RhoMap>>(target);
-                result_ = map->get(std::get<std::string>(result_));
+                result_ = map->get(rhoGet<std::string>(result_));
                 return;
             }
         }
@@ -529,9 +529,9 @@ public:
             // Check if this is map assignment with string key
             if (std::holds_alternative<std::shared_ptr<RhoMap>>(current) && node.indices.size() == 1) {
                 node.indices[0]->accept(*this);
-                if (std::holds_alternative<std::string>(result_)) {
+                if (rhoHolds<std::string>(result_)) {
                     auto map = std::get<std::shared_ptr<RhoMap>>(current);
-                    map->set(std::get<std::string>(result_), newValue);
+                    map->set(rhoGet<std::string>(result_), newValue);
                     // No need to reassign, map is modified in place
                     return;
                 }
@@ -580,8 +580,8 @@ public:
             }
         }
         // Unpack vector (for functions returning vec)
-        else if (std::holds_alternative<Eigen::VectorXd>(rhs)) {
-            const auto& vec = std::get<Eigen::VectorXd>(rhs);
+        else if (rhoHolds<Eigen::VectorXd>(rhs)) {
+            const auto& vec = rhoGet<Eigen::VectorXd>(rhs);
             if (static_cast<size_t>(vec.size()) != node.targets.size()) {
                 throw RuntimeError("Vector size mismatch in destructuring: expected " +
                     std::to_string(node.targets.size()) + " but got " +
@@ -677,9 +677,9 @@ public:
                 }
             }
         }
-        else if (std::holds_alternative<Eigen::VectorXd>(iterable)) {
+        else if (rhoHolds<Eigen::VectorXd>(iterable)) {
             // Handle regular vector (backward compatibility)
-            const Eigen::VectorXd& vec = std::get<Eigen::VectorXd>(iterable);
+            const Eigen::VectorXd& vec = rhoGet<Eigen::VectorXd>(iterable);
 
             // Create scope once outside the loop
             ScopeGuard iterGuard(symbols_);
@@ -887,6 +887,79 @@ public:
         }
     }
 
+    /**
+     * @brief Operator entry points for the bytecode VM, so both back ends
+     *        share one implementation of the language's operator semantics.
+     */
+    RhoValue vmBinaryOp(BinaryOp op, const RhoValue& left, const RhoValue& right,
+                        SourceLocation loc = {}) {
+        return applyBinaryOp(op, left, right, loc);
+    }
+    bool vmValuesEqual(const RhoValue& a, const RhoValue& b) const { return rhoValuesEqual(a, b); }
+    /** container[idx...] with already-evaluated indices (mirrors visit(IndexAccessNode)). */
+    RhoValue vmIndexGet(const RhoValue& target, const std::vector<RhoValue>& idx,
+                        SourceLocation loc = {}) {
+        if (idx.size() == 1) {
+            if (const auto* map = std::get_if<std::shared_ptr<RhoMap>>(&target)) {
+                if (const auto* key = rhoGetIf<std::string>(&idx[0])) return (*map)->get(*key);
+            }
+            if (const auto* tup = std::get_if<std::shared_ptr<RhoTuple>>(&target)) {
+                try {
+                    return (*tup)->get(static_cast<size_t>(toInt(idx[0])));
+                } catch (const std::out_of_range& e) {
+                    throw RuntimeError(e.what(), loc);
+                }
+            }
+            if (const auto* arr = std::get_if<std::shared_ptr<RhoArray>>(&target))
+                return (*arr)->get(static_cast<size_t>(toInt(idx[0])));
+        }
+        std::vector<size_t> indices;
+        for (const auto& i : idx) indices.push_back(static_cast<size_t>(toInt(i)));
+        return applyIndexing(target, indices, loc);
+    }
+
+    /**
+     * container[idx...] = value (mirrors visit(AssignmentNode)). Returns the
+     * container to store back into the variable (same object for maps/arrays).
+     */
+    RhoValue vmIndexSet(const RhoValue& current, const std::vector<RhoValue>& idx,
+                        const RhoValue& value, SourceLocation loc = {}) {
+        if (idx.size() == 1) {
+            if (const auto* map = std::get_if<std::shared_ptr<RhoMap>>(&current)) {
+                if (const auto* key = rhoGetIf<std::string>(&idx[0])) {
+                    (*map)->set(*key, value);
+                    return current;
+                }
+            }
+            if (const auto* arr = std::get_if<std::shared_ptr<RhoArray>>(&current)) {
+                (*arr)->set(static_cast<size_t>(toInt(idx[0])), value);
+                return current;
+            }
+        }
+        std::vector<size_t> indices;
+        for (const auto& i : idx) indices.push_back(static_cast<size_t>(toInt(i)));
+        return applyIndexedAssignment(current, indices, value, loc);
+    }
+
+    /** target<start:end, ...>; a null bound means open-ended. */
+    RhoValue vmSlice(const RhoValue& target, const std::vector<RhoValue>& bounds,
+                     SourceLocation loc = {}) {
+        std::vector<EvaluatedSlice> slices;
+        auto isNull = [](const RhoValue& v) { return std::holds_alternative<std::shared_ptr<RhoNull>>(v); };
+        for (size_t i = 0; i + 1 < bounds.size(); i += 2) {
+            EvaluatedSlice sl;
+            if (!isNull(bounds[i]))     sl.start = toInt(bounds[i]);
+            if (!isNull(bounds[i + 1])) sl.end   = toInt(bounds[i + 1]);
+            slices.push_back(sl);
+        }
+        return applySlicing(target, slices, loc);
+    }
+    RhoValue vmUnaryOp(UnaryOp op, const RhoValue& operand, SourceLocation loc = {}) {
+        if (op == UnaryOp::Neg) return applyNegation(operand, loc);
+        if (op == UnaryOp::BitNot) return applyBitNot(operand, loc);
+        return RhoValue(!isTruthy(operand));
+    }
+
 private:
     SymbolTable symbols_;
     RhoValue result_;
@@ -1084,7 +1157,7 @@ private:
         }
         if (a.index() != b.index()) return false;
 
-        return std::visit([&b](const auto& arg_a) -> bool {
+        return rhoVisit([&b](const auto& arg_a) -> bool {
             using T = std::decay_t<decltype(arg_a)>;
             if constexpr (std::is_same_v<T, int64_t>  || std::is_same_v<T, int8_t>   ||
                           std::is_same_v<T, int16_t>  || std::is_same_v<T, int32_t>  ||
@@ -1092,7 +1165,7 @@ private:
                           std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t> ||
                           std::is_same_v<T, double>   || std::is_same_v<T, bool>     ||
                           std::is_same_v<T, std::string>) {
-                return arg_a == std::get<T>(b);
+                return arg_a == rhoGet<T>(b);
             } else if constexpr (std::is_same_v<T, std::shared_ptr<RhoNull>>) {
                 return true;  // null == null
             }
@@ -1104,7 +1177,7 @@ private:
      * @brief Check if a value is "truthy"
      */
     bool isTruthy(const RhoValue& value) const {
-        return std::visit([](const auto& arg) -> bool {
+        return rhoVisit([](const auto& arg) -> bool {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, int64_t>) {
                 return arg != 0;
@@ -1122,7 +1195,7 @@ private:
      * @brief Apply negation operator
      */
     RhoValue applyNegation(const RhoValue& value, SourceLocation loc) {
-        return std::visit([&loc](const auto& arg) -> RhoValue {
+        return rhoVisit([&loc](const auto& arg) -> RhoValue {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, int64_t>) {
                 return -arg;
@@ -1142,7 +1215,7 @@ private:
      * @brief Apply bitwise NOT operator (~)
      */
     RhoValue applyBitNot(const RhoValue& value, SourceLocation loc) {
-        return std::visit([&loc](const auto& arg) -> RhoValue {
+        return rhoVisit([&loc](const auto& arg) -> RhoValue {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, int64_t>)  return ~arg;
             if constexpr (std::is_same_v<T, int8_t>)   return static_cast<int8_t>(~arg);
@@ -1162,7 +1235,7 @@ private:
      */
     RhoValue applyBitwise(BinaryOp op, const RhoValue& left, const RhoValue& right, SourceLocation loc) {
         auto toIntVal = [](const RhoValue& v) -> int64_t {
-            return std::visit([](const auto& arg) -> int64_t {
+            return rhoVisit([](const auto& arg) -> int64_t {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, bool>) return arg ? 1 : 0;
                 if constexpr (std::is_integral_v<T>)   return static_cast<int64_t>(arg);
@@ -1203,7 +1276,7 @@ private:
 
         // Preserve original type if both sides are the same type
         if (lt == rt) {
-            return std::visit([&](const auto& arg) -> RhoValue {
+            return rhoVisit([&](const auto& arg) -> RhoValue {
                 using T = std::decay_t<decltype(arg)>;
                 if constexpr (std::is_same_v<T, bool>)     return result != 0;
                 if constexpr (std::is_same_v<T, int8_t>)   return static_cast<int8_t>(result);
@@ -1267,7 +1340,7 @@ private:
      * @brief Apply indexing operation
      */
     RhoValue applyIndexing(const RhoValue& target, const std::vector<size_t>& indices, SourceLocation loc) {
-        return std::visit([&](const auto& arg) -> RhoValue {
+        return rhoVisit([&](const auto& arg) -> RhoValue {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                 if (indices.size() != 1) {
@@ -1298,7 +1371,7 @@ private:
      */
     RhoValue applyIndexedAssignment(const RhoValue& target, const std::vector<size_t>& indices,
                                    const RhoValue& newValue, SourceLocation loc) {
-        return std::visit([&](const auto& arg) -> RhoValue {
+        return rhoVisit([&](const auto& arg) -> RhoValue {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                 if (indices.size() != 1) {
@@ -1352,7 +1425,7 @@ private:
      * @brief Apply slicing operation with support for negative indices
      */
     RhoValue applySlicing(const RhoValue& target, const std::vector<EvaluatedSlice>& slices, SourceLocation loc) {
-        return std::visit([&](const auto& arg) -> RhoValue {
+        return rhoVisit([&](const auto& arg) -> RhoValue {
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                 if (slices.size() != 1) {
@@ -1450,7 +1523,7 @@ private:
     }
 
     RhoValue applyAdd(const RhoValue& left, const RhoValue& right, SourceLocation loc) {
-        return std::visit([&loc](const auto& l, const auto& r) -> RhoValue {
+        return rhoVisit([&loc](const auto& l, const auto& r) -> RhoValue {
             using L = std::decay_t<decltype(l)>;
             using R = std::decay_t<decltype(r)>;
 
@@ -1505,7 +1578,7 @@ private:
     }
 
     RhoValue applySub(const RhoValue& left, const RhoValue& right, SourceLocation loc) {
-        return std::visit([&loc](const auto& l, const auto& r) -> RhoValue {
+        return rhoVisit([&loc](const auto& l, const auto& r) -> RhoValue {
             using L = std::decay_t<decltype(l)>;
             using R = std::decay_t<decltype(r)>;
 
@@ -1555,7 +1628,7 @@ private:
     }
 
     RhoValue applyMul(const RhoValue& left, const RhoValue& right, SourceLocation loc) {
-        return std::visit([&loc](const auto& l, const auto& r) -> RhoValue {
+        return rhoVisit([&loc](const auto& l, const auto& r) -> RhoValue {
             using L = std::decay_t<decltype(l)>;
             using R = std::decay_t<decltype(r)>;
 
@@ -1619,7 +1692,7 @@ private:
     }
 
     RhoValue applyDiv(const RhoValue& left, const RhoValue& right, SourceLocation loc) {
-        return std::visit([&loc](const auto& l, const auto& r) -> RhoValue {
+        return rhoVisit([&loc](const auto& l, const auto& r) -> RhoValue {
             using L = std::decay_t<decltype(l)>;
             using R = std::decay_t<decltype(r)>;
 
@@ -1713,9 +1786,9 @@ private:
     RhoValue applyComparison(BinaryOp op, const RhoValue& left, const RhoValue& right,
                              SourceLocation loc) {
         // String comparison: == and != (and lexicographic <, <=, >, >=)
-        if (std::holds_alternative<std::string>(left) && std::holds_alternative<std::string>(right)) {
-            const std::string& l = std::get<std::string>(left);
-            const std::string& r = std::get<std::string>(right);
+        if (rhoHolds<std::string>(left) && rhoHolds<std::string>(right)) {
+            const std::string& l = rhoGet<std::string>(left);
+            const std::string& r = rhoGet<std::string>(right);
             switch (op) {
                 case BinaryOp::Eq: return l == r;
                 case BinaryOp::Ne: return l != r;
@@ -1797,7 +1870,7 @@ private:
             throw TypeError(".map() requires vec or mat receiver (got "
                             + typeToString(rt) + ")", loc);
         }
-        return std::visit([this, &fn, &loc](const auto& r) -> RhoValue {
+        return rhoVisit([this, &fn, &loc](const auto& r) -> RhoValue {
             using T = std::decay_t<decltype(r)>;
             if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                 Eigen::VectorXd out(r.size());
