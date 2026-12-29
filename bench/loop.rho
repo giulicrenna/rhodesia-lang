@@ -1,7 +1,0 @@
-int: s = 0
-int: i = 0
-while i < 2000000 {
-    s = s + i * 2
-    i = i + 1
-}
-println(s)

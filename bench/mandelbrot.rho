@@ -1,0 +1,31 @@
+int: width = 250
+int: height = 250
+int: maxIter = 200
+int: escaped = 0
+
+int: y = 0
+while y < height {
+    int: x = 0
+    while x < width {
+        float64: cx = x * 4.0 / width - 2.0
+        float64: cy = y * 4.0 / height - 2.0
+        float64: zx = 0.0
+        float64: zy = 0.0
+        int: iter = 0
+        while iter < maxIter {
+            if zx * zx + zy * zy >= 4.0 {
+                break
+            }
+            float64: nx = zx * zx - zy * zy + cx
+            zy = 2.0 * zx * zy + cy
+            zx = nx
+            iter = iter + 1
+        }
+        if iter == maxIter {
+            escaped = escaped + 1
+        }
+        x = x + 1
+    }
+    y = y + 1
+}
+println(escaped)

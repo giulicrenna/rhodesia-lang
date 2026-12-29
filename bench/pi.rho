@@ -1,0 +1,13 @@
+int: n = 2000000
+float64: s = 0.0
+int: i = 0
+while i < n {
+    float64: term = 1.0 / (2 * i + 1)
+    if i % 2 == 0 {
+        s = s + term
+    } else {
+        s = s - term
+    }
+    i = i + 1
+}
+println(s * 4.0)

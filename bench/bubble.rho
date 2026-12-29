@@ -1,0 +1,24 @@
+int: n = 3000
+vec: a = math.zeros(n)
+
+int: i = 0
+while i < n {
+    a[i] = n - i
+    i = i + 1
+}
+
+int: sorted = 0
+while sorted == 0 {
+    sorted = 1
+    i = 0
+    while i < n - 1 {
+        if a[i] > a[i + 1] {
+            float64: tmp = a[i]
+            a[i] = a[i + 1]
+            a[i + 1] = tmp
+            sorted = 0
+        }
+        i = i + 1
+    }
+}
+println(a[0])
