@@ -81,6 +81,14 @@ elseif(MINGW)
     target_compile_options(rhodesia PRIVATE -Wa,-muse-unaligned-vector-move)
 endif()
 
+# The VM dispatches through a jump table (include/VM.hpp). GCC merges those jumps
+# into one unless it may duplicate a block this large after each instruction;
+# the passes turned off here undo part of it or bloat the duplicated block.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(rhodesia PRIVATE --param=max-goto-duplication-insns=100
+        -fno-gcse -fno-crossjumping -fno-tree-slp-vectorize)
+endif()
+
 # Eigen parallelizes large matrix products when OpenMP is enabled.
 option(RHODESIA_OPENMP "Multithreaded matrix products" ON)
 if(RHODESIA_OPENMP)

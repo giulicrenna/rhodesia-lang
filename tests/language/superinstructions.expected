@@ -1,0 +1,30 @@
+12   13   11   24   2.4   2
+true false false true true false
+0.5
+12
+-2.5   3.2
+2
+[line 1, col 1] Type error: Cannot apply '+' to int8 and int
+[line 1, col 1] Type error: Cannot apply '+' to int8 and int
+13   false
+4
+11   true
+8
+[line 1, col 1] Type error: Cannot apply '+' to string and string
+a   true   false
+true
+vec[3](2, 3, 4)   vec[3](4, 6, 8)   2   3
+3
+[line 76, col 17] Runtime error: Division by zero. Check your divisor before dividing.
+[line 77, col 17] Runtime error: Division by zero. Check your divisor before dividing.
+[line 1, col 1] Type error: Cannot apply '<' to string and int
+[line 1, col 1] Type error: Cannot apply '-' to string and int
+[line 1, col 1] Type error: Assignment to 'g': expected int, got float64
+[line 1, col 1] Type error: Assignment to 'p': expected string, got int
+12
+204
+vec[2](1, 2)   vec[2](2, 3)   vec[2](0, 0)
+[line 1, col 1] Type error: Cannot apply '-' to string and int
+[line 1, col 1] Type error: Cannot apply '+' to int and string
+[line 1, col 1] Type error: Cannot apply '+' to int and string
+4

@@ -34,149 +34,174 @@ namespace Rhodesia {
  *      see CALL_MODULE note below)
  *   - BUILD_MAT encodes (rows << 16 | cols)
  *   - COERCE: operand = static_cast<int32_t>(RhoType)
- *   - SLICE_GET: operand flags: bit 0 = has_start, bit 1 = has_end
+ *
+ * One list for the enum and for the VM's jump table, so they cannot get out of step.
  */
+#define RHO_OPCODES(X)                                                                               \
+    X(LOAD_CONST)           /* operand = constants index */                                          \
+    X(LOAD_NULL)            /* push null */                                                          \
+    X(LOAD_TRUE)            /* push true */                                                          \
+    X(LOAD_FALSE)           /* push false */                                                         \
+                                                                                                     \
+    X(LOAD_LOCAL)           /* operand = local slot index */                                         \
+    X(STORE_LOCAL)          /* operand = local slot index */                                         \
+                                                                                                     \
+    X(LOAD_UPVALUE)         /* operand = upvalue index */                                            \
+    X(STORE_UPVALUE)        /* operand = upvalue index */                                            \
+                                                                                                     \
+    X(LOAD_GLOBAL)          /* operand = names index */                                              \
+    X(STORE_GLOBAL)         /* operand = names index */                                              \
+    X(STORE_LOCAL_T)        /* typed assignment: operand = (RhoType << 20) | slot; next instr operand = names index (for the error message) */ \
+    X(STORE_GLOBAL_T)       /* typed assignment: operand = (RhoType << 20) | names index */          \
+    X(LOAD_FUNC)            /* like LOAD_GLOBAL for a callee: undefined -> "Undefined function" error */ \
+    X(PUSH_SLOT)            /* push a cheap placeholder (the callee slot of CALL_GLOBAL) */          \
+    X(CALL_GLOBAL)          /* operand = (names index << 8) | argc; stack: [placeholder] args...; calls global `fun` without copying it */ \
+                                                                                                     \
+    X(POP)                  /* discard top of stack */                                               \
+    X(DUP)                  /* duplicate top of stack */                                             \
+                                                                                                     \
+                                                                                                     \
+    /* Arithmetic */                                                                                 \
+    X(ADD)                                                                                           \
+    X(SUB)                                                                                           \
+    X(MUL)                                                                                           \
+    X(DIV)                                                                                           \
+    X(MOD)                                                                                           \
+    X(NEGATE)               /* unary minus */                                                        \
+                                                                                                     \
+                                                                                                     \
+    /* Comparison  (pop two, push bool) */                                                           \
+    X(EQ)                                                                                            \
+    X(NE)                                                                                            \
+    X(LT)                                                                                            \
+    X(GT)                                                                                            \
+    X(LE)                                                                                            \
+    X(GE)                                                                                            \
+                                                                                                     \
+                                                                                                     \
+    /* Logical */                                                                                    \
+    X(NOT)                  /* unary logical NOT */                                                  \
+                                                                                                     \
+                                                                                                     \
+    /* Jumps  (absolute target stored in operand) */                                                 \
+    X(JUMP)                 /* unconditional jump */                                                 \
+    X(JUMP_IF_FALSE)        /* pop + jump if false */                                                \
+    X(JUMP_IF_TRUE)         /* pop + jump if true */                                                 \
+    X(JUMP_IF_FALSE_PEEK)   /* jump if false, do NOT pop */                                          \
+    X(JUMP_IF_TRUE_PEEK)    /* jump if true,  do NOT pop */                                          \
+    /* Fused compare + JUMP_IF_FALSE (pop two, jump if the comparison is false). */                  \
+    /* Keep this block contiguous and in EQ, NE, LT, GT, LE, GE order. */                            \
+    X(JUMP_IF_NOT_EQ)                                                                                \
+    X(JUMP_IF_NOT_NE)                                                                                \
+    X(JUMP_IF_NOT_LT)                                                                                \
+    X(JUMP_IF_NOT_GT)                                                                                \
+    X(JUMP_IF_NOT_LE)                                                                                \
+    X(JUMP_IF_NOT_GE)                                                                                \
+                                                                                                     \
+                                                                                                     \
+    /* Functions & closures */                                                                       \
+    X(CALL)                 /* operand = argc  (callee is on stack below args) */                    \
+    X(CALL_BUILTIN)         /* operand = (name_idx << 8) | argc */                                   \
+    X(CALL_MODULE)          /* operand = name_idx  (argc follows as next instr operand, */           \
+    /* or encoded as CALL_MODULE_ARGC separately) */                                                 \
+    X(RETURN)               /* return top of stack */                                                \
+    X(RETURN_NULL)          /* return null */                                                        \
+    X(MAKE_CLOSURE)         /* operand = constants index of a Chunk constant (RhoFunction) */        \
+                                                                                                     \
+                                                                                                     \
+    /* Collection builders  (pop N values, push collection) */                                       \
+    X(BUILD_VEC)            /* operand = element count  -> Eigen::VectorXd */                        \
+    X(BUILD_MAT)            /* operand = (rows << 16) | cols  -> Eigen::MatrixXd */                  \
+    X(BUILD_SET)            /* operand = element count  -> RhoSet */                                 \
+    X(BUILD_TUPLE)          /* operand = element count  -> RhoTuple */                               \
+    X(BUILD_RECORD)         /* operand = field count (expects name,value pairs on stack) -> RhoRecord */ \
+    X(BUILD_ARR)            /* operand = element count  -> RhoArray */                               \
+    X(BUILD_MAP)            /* no operand; pops key/value pairs from stack -> RhoMap */              \
+    /* (pair count is pushed before BUILD_MAP as an int const) */                                    \
+                                                                                                     \
+                                                                                                     \
+    /* Access operations */                                                                          \
+    X(INDEX_GET)            /* pop index, pop collection, push value */                              \
+    X(INDEX_GET_2D)         /* pop col, pop row, pop matrix, push value */                           \
+    X(INDEX_SET)            /* pop value, pop index, pop collection  (collection mutated) */         \
+    X(INDEX_SET_2D)         /* pop value, pop col, pop row, pop matrix */                            \
+    /* In-place access to a variable: the container is neither loaded nor copied. */                 \
+    /* operand = (VarKind << 28) | (dims << 24) | slot, upvalue or names index */                    \
+    X(INDEX_GET_VAR)        /* pop indices, push element */                                          \
+    X(INDEX_SET_VAR)        /* pop value, pop indices; writes into the variable */                   \
+    /* `x = string.concat(x, a, ...)` without copying x. Same operand layout, */                     \
+    /* with dims = number of pieces to pop and append. */                                            \
+    X(APPEND_VAR)                                                                                    \
+    X(MEMBER_GET)           /* operand = names index  (field/key name) */                            \
+    X(SLICE_ND)             /* operand = dims; stack: target, then start,end per dim (null = open) */ \
+    X(LOAD_MODULE_CONST)    /* operand = names index  (module.member access) */                      \
+                                                                                                     \
+                                                                                                     \
+    /* Type coercion */                                                                              \
+    X(COERCE)               /* operand = static_cast<int32_t>(RhoType) */                            \
+                                                                                                     \
+                                                                                                     \
+    /* Exception handling */                                                                         \
+    X(THROW)                /* pop and throw as UserException */                                     \
+    X(SETUP_TRY)            /* operand = absolute position of catch block */                         \
+    X(TEAR_DOWN_TRY)        /* leave the try region normally (before catch) */                       \
+    X(CATCH_BIND)           /* operand = local slot index to store caught exception value */         \
+                                                                                                     \
+                                                                                                     \
+    /* For-loop iteration */                                                                         \
+    X(MAKE_ITER)            /* pop iterable, push RhoIterator */                                     \
+    X(ITER_NEXT)            /* operand = absolute exit position; */                                  \
+    /* if iterator exhausted jump there, else push next value */                                     \
+    X(ITER_POP)             /* pop iterator off stack at end of loop */                              \
+                                                                                                     \
+                                                                                                     \
+    /* Bitwise (semantics shared with the Evaluator) */                                              \
+    X(BIT_AND)                                                                                       \
+    X(BIT_OR)                                                                                        \
+    X(BIT_XOR)                                                                                       \
+    X(SHL)                                                                                           \
+    X(SHR)                                                                                           \
+    X(BIT_NOT)              /* unary ~ */                                                            \
+                                                                                                     \
+    X(MATCH_EQ)             /* pop b, pop a, push rhoValuesEqual(a, b) (match-case comparison) */    \
+                                                                                                     \
+    /* Parameter handling / method calls */                                                          \
+    X(COERCE_LOCAL)         /* operand = (slot << 1) | isFloat64: int<->float64 param coercion in place */ \
+    X(CALL_METHOD)          /* operand = names index of the member; argc follows as NOP operand. */  \
+    /* stack: obj, args... ; vec/mat .map(fn) or record-field call */                                \
+                                                                                                     \
+    /* Keyword arguments: names the args of the NEXT CALL_BUILTIN / CALL_MODULE */                   \
+    X(KW_NAMES)             /* operand = constants index of a string "a,,b" (empty = positional) */  \
+                                                                                                     \
+    /* `using` blocks */                                                                             \
+    X(USING_ENTER)          /* pop the resource; it is closed when the block is left, however it is left */ \
+    X(USING_EXIT)           /* close the innermost resource */                                       \
+                                                                                                     \
+    /* Fused forms: the right operand is read from constants[] or a local slot */                    \
+    /* instead of the stack. Arithmetic ones take the index in operand, branches */                  \
+    /* take it in aux and keep the jump target in operand. Each block follows the */                 \
+    /* order ADD..MOD, EQ..GE of the plain opcodes. */                                               \
+    X(ADD_CONST) X(SUB_CONST) X(MUL_CONST) X(DIV_CONST) X(MOD_CONST) X(EQ_CONST) X(NE_CONST) X(LT_CONST) X(GT_CONST) X(LE_CONST) X(GE_CONST) \
+    X(ADD_LOCAL) X(SUB_LOCAL) X(MUL_LOCAL) X(DIV_LOCAL) X(MOD_LOCAL) X(EQ_LOCAL) X(NE_LOCAL) X(LT_LOCAL) X(GT_LOCAL) X(LE_LOCAL) X(GE_LOCAL) \
+    X(JUMP_IF_NOT_EQ_CONST) X(JUMP_IF_NOT_NE_CONST) X(JUMP_IF_NOT_LT_CONST) X(JUMP_IF_NOT_GT_CONST) X(JUMP_IF_NOT_LE_CONST) X(JUMP_IF_NOT_GE_CONST) \
+    X(JUMP_IF_NOT_EQ_LOCAL) X(JUMP_IF_NOT_NE_LOCAL) X(JUMP_IF_NOT_LT_LOCAL) X(JUMP_IF_NOT_GT_LOCAL) X(JUMP_IF_NOT_LE_LOCAL) X(JUMP_IF_NOT_GE_LOCAL) \
+                                                                                                     \
+    /* Both operands fused: operand = left local slot, aux = right constant index or slot. */        \
+    X(ADD_LOCAL_CONST) X(SUB_LOCAL_CONST) X(ADD_LOCAL_LOCAL) X(SUB_LOCAL_LOCAL)                      \
+                                                                                                     \
+    /* `x = x + k` / `x = x - k` in place. operand = (RhoType << 20) | slot or names */              \
+    /* index (Unknown = unchecked), aux = constants index of k; the next NOP carries */              \
+    /* the names index, and the location of the variable. */                                         \
+    X(INC_LOCAL) X(DEC_LOCAL) X(INC_GLOBAL) X(DEC_GLOBAL)                                            \
+                                                                                                     \
+    /* Miscellaneous */                                                                              \
+    X(NOP)                                                                                           \
+    X(HALT)
+
 enum class Opcode : uint8_t {
-    LOAD_CONST,         // operand = constants index
-    LOAD_NULL,          // push null
-    LOAD_TRUE,          // push true
-    LOAD_FALSE,         // push false
-
-    LOAD_LOCAL,         // operand = local slot index
-    STORE_LOCAL,        // operand = local slot index
-
-    LOAD_UPVALUE,       // operand = upvalue index
-    STORE_UPVALUE,      // operand = upvalue index
-
-    LOAD_GLOBAL,        // operand = names index
-    STORE_GLOBAL,       // operand = names index
-    STORE_LOCAL_T,      // typed assignment: operand = (RhoType << 20) | slot; next instr operand = names index (for the error message)
-    STORE_GLOBAL_T,     // typed assignment: operand = (RhoType << 20) | names index
-    LOAD_FUNC,          // like LOAD_GLOBAL for a callee: undefined -> "Undefined function" error
-    PUSH_SLOT,          // push a cheap placeholder (the callee slot of CALL_GLOBAL)
-    CALL_GLOBAL,        // operand = (names index << 8) | argc; stack: [placeholder] args...; calls global `fun` without copying it
-
-    POP,                // discard top of stack
-    DUP,                // duplicate top of stack
-
-    
-    // Arithmetic
-    ADD,
-    SUB,
-    MUL,
-    DIV,
-    MOD,
-    NEGATE,             // unary minus
-
-    
-    // Comparison  (pop two, push bool)
-    EQ,
-    NE,
-    LT,
-    GT,
-    LE,
-    GE,
-
-    
-    // Logical
-    NOT,                // unary logical NOT
-
-    
-    // Jumps  (absolute target stored in operand)
-    JUMP,                   // unconditional jump
-    JUMP_IF_FALSE,          // pop + jump if false
-    JUMP_IF_TRUE,           // pop + jump if true
-    JUMP_IF_FALSE_PEEK,     // jump if false, do NOT pop
-    JUMP_IF_TRUE_PEEK,      // jump if true,  do NOT pop
-    // Fused compare + JUMP_IF_FALSE (pop two, jump if the comparison is false).
-    // Keep this block contiguous and in EQ, NE, LT, GT, LE, GE order.
-    JUMP_IF_NOT_EQ,
-    JUMP_IF_NOT_NE,
-    JUMP_IF_NOT_LT,
-    JUMP_IF_NOT_GT,
-    JUMP_IF_NOT_LE,
-    JUMP_IF_NOT_GE,
-
-    
-    // Functions & closures
-    CALL,               // operand = argc  (callee is on stack below args)
-    CALL_BUILTIN,       // operand = (name_idx << 8) | argc
-    CALL_MODULE,        // operand = name_idx  (argc follows as next instr operand,
-                        //           or encoded as CALL_MODULE_ARGC separately)
-    RETURN,             // return top of stack
-    RETURN_NULL,        // return null
-    MAKE_CLOSURE,       // operand = constants index of a Chunk constant (RhoFunction)
-
-    
-    // Collection builders  (pop N values, push collection)
-    BUILD_VEC,          // operand = element count  -> Eigen::VectorXd
-    BUILD_MAT,          // operand = (rows << 16) | cols  -> Eigen::MatrixXd
-    BUILD_SET,          // operand = element count  -> RhoSet
-    BUILD_TUPLE,        // operand = element count  -> RhoTuple
-    BUILD_RECORD,       // operand = field count (expects name,value pairs on stack) -> RhoRecord
-    BUILD_ARR,          // operand = element count  -> RhoArray
-    BUILD_MAP,          // no operand; pops key/value pairs from stack -> RhoMap
-                        //   (pair count is pushed before BUILD_MAP as an int const)
-
-    
-    // Access operations
-    INDEX_GET,          // pop index, pop collection, push value
-    INDEX_GET_2D,       // pop col, pop row, pop matrix, push value
-    INDEX_SET,          // pop value, pop index, pop collection  (collection mutated)
-    INDEX_SET_2D,       // pop value, pop col, pop row, pop matrix
-    // In-place access to a variable: the container is neither loaded nor copied.
-    // operand = (VarKind << 28) | (dims << 24) | slot, upvalue or names index
-    INDEX_GET_VAR,      // pop indices, push element
-    INDEX_SET_VAR,      // pop value, pop indices; writes into the variable
-    MEMBER_GET,         // operand = names index  (field/key name)
-    SLICE_GET,          // (unused; superseded by SLICE_ND)
-    SLICE_ND,           // operand = dims; stack: target, then start,end per dim (null = open)
-    LOAD_MODULE_CONST,  // operand = names index  (module.member access)
-
-    
-    // Type coercion
-    COERCE,             // operand = static_cast<int32_t>(RhoType)
-
-    
-    // Exception handling
-    THROW,              // pop and throw as UserException
-    SETUP_TRY,          // operand = absolute position of catch block
-    TEAR_DOWN_TRY,      // leave the try region normally (before catch)
-    CATCH_BIND,         // operand = local slot index to store caught exception value
-
-    
-    // For-loop iteration
-    MAKE_ITER,          // pop iterable, push RhoIterator
-    ITER_NEXT,          // operand = absolute exit position;
-                        //   if iterator exhausted jump there, else push next value
-    ITER_POP,           // pop iterator off stack at end of loop
-
-    
-    // Bitwise (semantics shared with the Evaluator)
-    BIT_AND,
-    BIT_OR,
-    BIT_XOR,
-    SHL,
-    SHR,
-    BIT_NOT,            // unary ~
-
-    MATCH_EQ,           // pop b, pop a, push rhoValuesEqual(a, b) (match-case comparison)
-
-    // Parameter handling / method calls
-    COERCE_LOCAL,       // operand = (slot << 1) | isFloat64: int<->float64 param coercion in place
-    CALL_METHOD,        // operand = names index of the member; argc follows as NOP operand.
-                        //   stack: obj, args... ; vec/mat .map(fn) or record-field call
-
-    // Keyword arguments: names the args of the NEXT CALL_BUILTIN / CALL_MODULE
-    KW_NAMES,           // operand = constants index of a string "a,,b" (empty = positional)
-
-    // `using` blocks
-    USING_ENTER,        // pop the resource; it is closed when the block is left, however it is left
-    USING_EXIT,         // close the innermost resource
-
-    // Miscellaneous
-    NOP,
-    HALT
+#define RHO_ENUM(NAME) NAME,
+    RHO_OPCODES(RHO_ENUM)
+#undef RHO_ENUM
 };
 
 // Instruction
@@ -186,6 +211,7 @@ enum class Opcode : uint8_t {
  */
 struct Instruction {
     Opcode  op;
+    uint16_t aux = 0;   ///< second operand of the fused branches
     int32_t operand = 0;
 
     Instruction() : op(Opcode::NOP), operand(0) {}
@@ -416,6 +442,14 @@ public:
             else // MaterializedSource
                 return s.idx < s.items.size();
         }, source_);
+    }
+
+    /** next() for ranges without visiting. False for other sources and at the end. */
+    bool nextFromRange(int64_t& out) {
+        auto* range = std::get_if<RangeSource>(&source_);
+        if (!range || range->current >= range->end) return false;
+        out = range->current++;
+        return true;
     }
 
     RhoValue next() {

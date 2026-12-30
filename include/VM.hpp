@@ -440,68 +440,114 @@ private:
             stack_.push_back(v);
     }
 
+    template <Opcode Op, class T>
+    static bool compare(T x, T y) {
+        if constexpr (Op == Opcode::EQ) return x == y;
+        else if constexpr (Op == Opcode::NE) return x != y;
+        else if constexpr (Op == Opcode::LT) return x <  y;
+        else if constexpr (Op == Opcode::GT) return x >  y;
+        else if constexpr (Op == Opcode::LE) return x <= y;
+        else return x >= y;
+    }
+
     /**
-     * Binary op on the two top stack values, computed in place when both are
-     * int64/double (ADD SUB MUL and comparisons). Returns false to fall back
-     * to the generic path (strings, vec/mat, DIV/MOD, other int widths, ...).
+     * l = l Op r for int64/double operands. Returns false, leaving l untouched,
+     * for the generic path: other types, and zero divisors so that the Evaluator
+     * raises the error.
      */
-    bool fastBinary(Opcode op) {
-        size_t n = stack_.size();
-        if (n < 2) return false;
-        RhoValue& l = stack_[n - 2];
-        const RhoValue& r = stack_[n - 1];
+    template <Opcode Op>
+    static bool scalarOp(RhoValue& l, const RhoValue& r) {
         const auto* li = std::get_if<int64_t>(&l);
         const auto* ri = std::get_if<int64_t>(&r);
         if (li && ri) {
-            int64_t x = *li, y = *ri;
-            switch (op) {
-                case Opcode::ADD: setScalar<int64_t>(l, x + y); break;
-                case Opcode::SUB: setScalar<int64_t>(l, x - y); break;
-                case Opcode::MUL: setScalar<int64_t>(l, x * y); break;
-                case Opcode::DIV:  // `/` is always float64; zero divisor -> Evaluator raises the error
-                    if (y == 0) return false;
-                    setScalar<double>(l, static_cast<double>(x) / static_cast<double>(y));
-                    break;
-                case Opcode::MOD:  // y == -1 excluded: INT64_MIN % -1 overflows
-                    if (y == 0 || y == -1) return false;
-                    setScalar<int64_t>(l, x % y);
-                    break;
-                case Opcode::EQ:  setScalar<bool>(l, x == y); break;
-                case Opcode::NE:  setScalar<bool>(l, x != y); break;
-                case Opcode::LT:  setScalar<bool>(l, x <  y); break;
-                case Opcode::GT:  setScalar<bool>(l, x >  y); break;
-                case Opcode::LE:  setScalar<bool>(l, x <= y); break;
-                case Opcode::GE:  setScalar<bool>(l, x >= y); break;
-                default: return false;
+            const int64_t x = *li, y = *ri;
+            if constexpr (Op == Opcode::ADD) setScalar<int64_t>(l, x + y);
+            else if constexpr (Op == Opcode::SUB) setScalar<int64_t>(l, x - y);
+            else if constexpr (Op == Opcode::MUL) setScalar<int64_t>(l, x * y);
+            else if constexpr (Op == Opcode::DIV) {  // `/` is always float64
+                if (y == 0) return false;
+                setScalar<double>(l, static_cast<double>(x) / static_cast<double>(y));
+            } else if constexpr (Op == Opcode::MOD) {  // y == -1 excluded: INT64_MIN % -1 overflows
+                if (y == 0 || y == -1) return false;
+                setScalar<int64_t>(l, x % y);
+            } else {
+                setScalar<bool>(l, compare<Op>(x, y));
             }
-            stack_.pop_back();
+            return true;
+        }
+        if constexpr (Op == Opcode::MOD) {
+            return false;
+        } else {
+            const auto* ld = std::get_if<double>(&l);
+            const auto* rd = std::get_if<double>(&r);
+            if (!((ld || li) && (rd || ri) && (ld || rd))) return false;
+            const double x = ld ? *ld : static_cast<double>(*li);
+            const double y = rd ? *rd : static_cast<double>(*ri);
+            if constexpr (Op == Opcode::ADD) setScalar<double>(l, x + y);
+            else if constexpr (Op == Opcode::SUB) setScalar<double>(l, x - y);
+            else if constexpr (Op == Opcode::MUL) setScalar<double>(l, x * y);
+            else if constexpr (Op == Opcode::DIV) {
+                if (y == 0.0) return false;
+                setScalar<double>(l, x / y);
+            } else {
+                setScalar<bool>(l, compare<Op>(x, y));
+            }
+            return true;
+        }
+    }
+
+    /** holds = l Op r without building a value, for int64/double operands. */
+    template <Opcode Op>
+    static bool scalarCompare(const RhoValue& l, const RhoValue& r, bool& holds) {
+        const auto* li = std::get_if<int64_t>(&l);
+        const auto* ri = std::get_if<int64_t>(&r);
+        if (li && ri) {
+            holds = compare<Op>(*li, *ri);
             return true;
         }
         const auto* ld = std::get_if<double>(&l);
         const auto* rd = std::get_if<double>(&r);
-        if ((ld || li) && (rd || ri) && (ld || rd)) {
-            double x = ld ? *ld : static_cast<double>(*li);
-            double y = rd ? *rd : static_cast<double>(*ri);
-            switch (op) {
-                case Opcode::ADD: setScalar<double>(l, x + y); break;
-                case Opcode::SUB: setScalar<double>(l, x - y); break;
-                case Opcode::MUL: setScalar<double>(l, x * y); break;
-                case Opcode::DIV:
-                    if (y == 0.0) return false;
-                    setScalar<double>(l, x / y);
-                    break;
-                case Opcode::EQ:  setScalar<bool>(l, x == y); break;
-                case Opcode::NE:  setScalar<bool>(l, x != y); break;
-                case Opcode::LT:  setScalar<bool>(l, x <  y); break;
-                case Opcode::GT:  setScalar<bool>(l, x >  y); break;
-                case Opcode::LE:  setScalar<bool>(l, x <= y); break;
-                case Opcode::GE:  setScalar<bool>(l, x >= y); break;
-                default: return false;
+        if (!((ld || li) && (rd || ri) && (ld || rd))) return false;
+        holds = compare<Op>(ld ? *ld : static_cast<double>(*li),
+                            rd ? *rd : static_cast<double>(*ri));
+        return true;
+    }
+
+    /** x = x Op k without loading x, with the checks of the LOAD / Op / STORE it replaces. */
+    template <Opcode Op>
+    void updateInPlace(RhoValue& x, const RhoValue& k, RhoType want, int32_t nameIdx) {
+        if (std::holds_alternative<int64_t>(k)) {
+            if ((want == RhoType::Unknown || want == RhoType::Int) && std::holds_alternative<int64_t>(x)) {
+                scalarOp<Op>(x, k);
+                return;
             }
-            stack_.pop_back();
-            return true;
         }
-        return false;
+        if ((want == RhoType::Unknown || want == RhoType::Float64) && std::holds_alternative<double>(x) &&
+            scalarOp<Op>(x, k))
+            return;
+        RhoValue result = applyBinaryOp(Op, x, k);
+        if (want != RhoType::Unknown)
+            checkAssignType(want, result, chunk().names[static_cast<size_t>(nameIdx)]);
+        retireFunction(x);
+        x = std::move(result);
+    }
+
+    template <Opcode Op>
+    void updateGlobal(int32_t operand, const RhoValue& k, int32_t nameIdx) {
+        const size_t index = static_cast<size_t>(operand & 0xFFFFF);
+        RhoValue* slot = globalSlot(chunk(), index, false);
+        if (!slot) {
+            const CallFrame& cf = frames_.back();  // ip is past the NOP, which has the variable's location
+            throw RuntimeError::undefinedVariable(chunk().names[index], cf.chunk->locs[cf.ip - 1]);
+        }
+        updateInPlace<Op>(*slot, k, static_cast<RhoType>(operand >> 20), nameIdx);
+    }
+
+    /** Generic path of a binary operator on the two top stack values. */
+    void slowBinary(Opcode op) {
+        RhoValue right = pop();
+        RhoValue left  = pop();
+        push(applyBinaryOp(op, left, right));
     }
 
     /**
@@ -604,14 +650,15 @@ private:
         RhoValue& target = variableRef(operand);
         const RhoValue* idx = &stack_[stack_.size() - dims];
 
-        RhoValue result;
         if (const double* element = elementPtr(target, idx, dims)) {
-            result = *element;
-        } else {
-            // Maps, arrays, tuples and every error message.
-            result = evaluator().vmIndexGet(target, std::vector<RhoValue>(idx, idx + dims),
-                                            currentLoc());
+            const double value = *element;
+            if (dims == 2) stack_.pop_back();
+            setScalar<double>(stack_.back(), value);  // reuses the slot of the index
+            return;
         }
+        // Maps, arrays, tuples and every error message.
+        RhoValue result = evaluator().vmIndexGet(target, std::vector<RhoValue>(idx, idx + dims),
+                                                 currentLoc());
         for (size_t k = 0; k < dims; ++k) stack_.pop_back();
         push(std::move(result));
     }
@@ -634,6 +681,27 @@ private:
             target = std::move(updated);
         }
         for (size_t k = 0; k <= dims; ++k) stack_.pop_back();
+    }
+
+    void appendVar(int32_t operand) {
+        const size_t count = static_cast<size_t>((operand >> 24) & 0xF);
+        if (stack_.size() < count) throw VMError("Stack underflow");
+        RhoValue& target = variableRef(operand);
+        const size_t first = stack_.size() - count;
+
+        auto* text = rhoGetIf<std::string>(&target);
+        bool allStrings = text != nullptr;
+        for (size_t i = first; allStrings && i < stack_.size(); ++i)
+            allStrings = rhoHolds<std::string>(stack_[i]);
+
+        if (allStrings) {
+            for (size_t i = first; i < stack_.size(); ++i) text->append(rhoGet<std::string>(stack_[i]));
+        } else {  // string.concat raises its own error
+            std::vector<RhoValue> args{target};
+            for (size_t i = first; i < stack_.size(); ++i) args.push_back(stack_[i]);
+            target = Builtins::instance().callModule("string", "concat", args, currentLoc());
+        }
+        stack_.resize(first);
     }
 
     /** Cached builtin (module == nullptr-name) or module-function pointer for a names[] index. */
@@ -805,6 +873,14 @@ private:
         RhoType src = getValueType(val);
         if (src == target) return val;
 
+        const auto mismatch = [&] {
+            return TypeError(typeToString(src) + " cannot be assigned to " + typeToString(target),
+                             currentLoc());
+        };
+        // toInt / toDouble only take numbers; bool and string keep converting anything.
+        const bool number = isScalar(val) && !std::holds_alternative<bool>(val);
+        if (!number && target != RhoType::Bool && target != RhoType::String) throw mismatch();
+
         switch (target) {
         case RhoType::Int:     return static_cast<int64_t>(toInt(val));
         case RhoType::Int8:    return static_cast<int8_t>(toInt(val));
@@ -819,7 +895,7 @@ private:
         case RhoType::Bool:    return isTruthy(val);
         case RhoType::String:  return valueToString(val);
         default:
-            throw VMError("Cannot coerce value to type '" + typeToString(target) + "'");
+            throw mismatch();
         }
     }
 
@@ -1080,12 +1156,107 @@ private:
         }
     }
 
+// Every handler is also a label, so that dispatch() can jump to it through a table.
+// With one indirect jump per instruction, which the compiler builds from that
+// table (see CMakeLists.txt), the CPU predicts far better than with a single switch.
+#if defined(__GNUC__)
+#define RHO_CASE(NAME) case Opcode::NAME: L_##NAME:
+#else
+#define RHO_CASE(NAME) case Opcode::NAME:
+#endif
+
+// A binary operator and its _CONST / _LOCAL forms.
+#define RHO_BINARY(NAME)                                                      \
+    RHO_CASE(NAME) {                                                      \
+        const size_t n = stack_.size();                                       \
+        if (n >= 2 && scalarOp<Opcode::NAME>(stack_[n - 2], stack_[n - 1]))   \
+            stack_.pop_back();                                                \
+        else                                                                  \
+            slowBinary(Opcode::NAME);                                         \
+        break;                                                                \
+    }                                                                         \
+    RHO_BINARY_FUSED(NAME, NAME##_CONST, constants[operand])                  \
+    RHO_BINARY_FUSED(NAME, NAME##_LOCAL, stack_[bp + static_cast<size_t>(operand)])
+
+#define RHO_BINARY_FUSED(NAME, FORM, RHS)                                     \
+    RHO_CASE(FORM) {                                                      \
+        const RhoValue& rhs = RHS;                                            \
+        if (!scalarOp<Opcode::NAME>(stack_.back(), rhs))                      \
+            stack_.back() = applyBinaryOp(Opcode::NAME, stack_.back(), rhs);  \
+        break;                                                                \
+    }
+
+// LOAD_LOCAL followed by a _CONST / _LOCAL operator.
+#define RHO_BINARY_LOCAL(NAME, FORM, RHS)                                     \
+    RHO_CASE(FORM) {                                                          \
+        pushCopy(stack_[bp + static_cast<size_t>(operand)]);                  \
+        const RhoValue& rhs = RHS;                                            \
+        if (!scalarOp<Opcode::NAME>(stack_.back(), rhs))                      \
+            stack_.back() = applyBinaryOp(Opcode::NAME, stack_.back(), rhs);  \
+        break;                                                                \
+    }
+
+// Fused compare + JUMP_IF_FALSE, with its _CONST / _LOCAL forms.
+#define RHO_BRANCH(NAME)                                                      \
+    RHO_CASE(JUMP_IF_NOT_##NAME) {                                        \
+        const size_t n = stack_.size();                                       \
+        bool holds = false;                                                   \
+        if (n >= 2 && scalarCompare<Opcode::NAME>(stack_[n - 2], stack_[n - 1], holds)) { \
+            stack_.pop_back();                                                \
+            stack_.pop_back();                                                \
+        } else {                                                              \
+            slowBinary(Opcode::NAME);                                         \
+            holds = popTruthy();                                              \
+        }                                                                     \
+        if (!holds) ip = static_cast<size_t>(operand);                        \
+        break;                                                                \
+    }                                                                         \
+    RHO_BRANCH_FUSED(NAME, JUMP_IF_NOT_##NAME##_CONST, constants[instr.aux])  \
+    RHO_BRANCH_FUSED(NAME, JUMP_IF_NOT_##NAME##_LOCAL, stack_[bp + instr.aux])
+
+#define RHO_BRANCH_FUSED(NAME, FORM, RHS)                                     \
+    RHO_CASE(FORM) {                                                      \
+        const RhoValue& rhs = RHS;                                            \
+        bool holds = false;                                                   \
+        if (!scalarCompare<Opcode::NAME>(stack_.back(), rhs, holds))          \
+            holds = isTruthy(applyBinaryOp(Opcode::NAME, stack_.back(), rhs)); \
+        stack_.pop_back();                                                    \
+        if (!holds) ip = static_cast<size_t>(operand);                        \
+        break;                                                                \
+    }
+
+#define RHO_UPDATE(LOCAL, OP, GLOBAL)                                         \
+    RHO_CASE(LOCAL) {                                                     \
+        const int32_t nameIdx = code[ip++].operand; cf->ip = ip;              \
+        updateInPlace<Opcode::OP>(stack_[bp + static_cast<size_t>(operand & 0xFFFFF)], \
+                                  constants[instr.aux],                       \
+                                  static_cast<RhoType>(operand >> 20), nameIdx); \
+        break;                                                                \
+    }                                                                         \
+    RHO_CASE(GLOBAL) {                                                    \
+        const int32_t nameIdx = code[ip++].operand; cf->ip = ip;              \
+        updateGlobal<Opcode::OP>(operand, constants[instr.aux], nameIdx);     \
+        break;                                                                \
+    }
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"  // labels as values
+#endif
     RhoValue dispatch() {
+#if defined(__GNUC__)
+#define RHO_LABEL(NAME) &&L_##NAME,
+        static const void* const targets[] = { RHO_OPCODES(RHO_LABEL) };
+#undef RHO_LABEL
+#endif
         // ip/code/bp live in locals; the frame's ip is stored back once per
         // instruction (error locations and calls read it) and everything is
         // reloaded after anything that can push/pop frames.
-        CallFrame* cf; const Instruction* code; size_t ip, bp;
-        auto reload = [&]() { cf = &frames_.back(); code = cf->code; ip = cf->ip; bp = cf->bp; };
+        CallFrame* cf; const Instruction* code; const RhoValue* constants; size_t ip, bp;
+        auto reload = [&]() {
+            cf = &frames_.back(); code = cf->code; ip = cf->ip; bp = cf->bp;
+            constants = cf->chunk->constants.data();
+        };
         reload();
         while (true) {
             Instruction instr = code[ip++];
@@ -1094,51 +1265,42 @@ private:
             int32_t operand = instr.operand;
 
             {
+#if defined(__GNUC__)
+                goto *targets[static_cast<size_t>(op)];
+#endif
                 switch (op) {
 
-                case Opcode::LOAD_CONST: {
-                    size_t idx = static_cast<size_t>(operand);
-                    if (idx >= chunk().constants.size())
-                        throw VMError("LOAD_CONST: index out of range");
-                    pushCopy(chunk().constants[idx]);
+                // shortcut: constant and local slots are not range checked, like fetch();
+                // the Compiler only emits indices it has allocated.
+                RHO_CASE(LOAD_CONST)
+                    pushCopy(constants[operand]);
                     break;
-                }
-                case Opcode::LOAD_NULL:
+                RHO_CASE(LOAD_NULL)
                     push(nullValue());
                     break;
-                case Opcode::LOAD_TRUE:
+                RHO_CASE(LOAD_TRUE)
                     push(RhoValue{true});
                     break;
-                case Opcode::LOAD_FALSE:
+                RHO_CASE(LOAD_FALSE)
                     push(RhoValue{false});
                     break;
 
-                case Opcode::LOAD_LOCAL: {
-                    size_t slot = bp + static_cast<size_t>(operand);
-                    if (slot >= stack_.size())
-                        throw VMError("LOAD_LOCAL: slot out of range");
-                    pushCopy(stack_[slot]);
+                RHO_CASE(LOAD_LOCAL)
+                    pushCopy(stack_[bp + static_cast<size_t>(operand)]);
                     break;
-                }
-                case Opcode::STORE_LOCAL: {
-                    size_t slot = bp + static_cast<size_t>(operand);
-                    if (slot >= stack_.size())
-                        throw VMError("STORE_LOCAL: slot out of range");
-                    popInto(stack_[slot]);
+                RHO_CASE(STORE_LOCAL)
+                    popInto(stack_[bp + static_cast<size_t>(operand)]);
                     break;
-                }
 
-                case Opcode::STORE_LOCAL_T: {
+                RHO_CASE(STORE_LOCAL_T) {
                     RhoType want = static_cast<RhoType>(operand >> 20);
                     size_t slot = bp + static_cast<size_t>(operand & 0xFFFFF);
                     int32_t nameIdx = code[ip++].operand; cf->ip = ip;   // the NOP that carries the name
-                    if (slot >= stack_.size())
-                        throw VMError("STORE_LOCAL_T: slot out of range");
                     checkAssignType(want, stack_.back(), chunk().names[static_cast<size_t>(nameIdx)]);
                     popInto(stack_[slot]);
                     break;
                 }
-                case Opcode::STORE_GLOBAL_T: {
+                RHO_CASE(STORE_GLOBAL_T) {
                     RhoType want = static_cast<RhoType>(operand >> 20);
                     size_t nameIdx = static_cast<size_t>(operand & 0xFFFFF);
                     if (nameIdx >= chunk().names.size())
@@ -1151,7 +1313,10 @@ private:
                     break;
                 }
 
-                case Opcode::LOAD_UPVALUE: {
+                RHO_UPDATE(INC_LOCAL, ADD, INC_GLOBAL)
+                RHO_UPDATE(DEC_LOCAL, SUB, DEC_GLOBAL)
+
+                RHO_CASE(LOAD_UPVALUE) {
                     if (!frame().closure)
                         throw VMError("LOAD_UPVALUE: no active closure");
                     auto* box = upvalueBoxRaw(*frame().closure);
@@ -1163,7 +1328,7 @@ private:
                     pushCopy(box->values[idx]);
                     break;
                 }
-                case Opcode::STORE_UPVALUE: {
+                RHO_CASE(STORE_UPVALUE) {
                     if (!frame().closure)
                         throw VMError("STORE_UPVALUE: no active closure");
                     auto* box = upvalueBoxRaw(*frame().closure);
@@ -1176,11 +1341,9 @@ private:
                     break;
                 }
 
-                case Opcode::LOAD_FUNC:
-                case Opcode::LOAD_GLOBAL: {
+                RHO_CASE(LOAD_FUNC)
+                RHO_CASE(LOAD_GLOBAL) {
                     size_t nameIdx = static_cast<size_t>(operand);
-                    if (nameIdx >= chunk().names.size())
-                        throw VMError("LOAD_GLOBAL: name index out of range");
                     RhoValue* slot = globalSlot(chunk(), nameIdx, false);
                     if (!slot) {
                         const std::string& missing = chunk().names[nameIdx];
@@ -1191,10 +1354,10 @@ private:
                     pushCopy(*slot);
                     break;
                 }
-                case Opcode::PUSH_SLOT:
+                RHO_CASE(PUSH_SLOT)
                     stack_.emplace_back(std::in_place_type<int64_t>, 0);
                     break;
-                case Opcode::CALL_GLOBAL: {
+                RHO_CASE(CALL_GLOBAL) {
                     int argc = operand & 0xFF;
                     size_t nameIdx = static_cast<size_t>(operand >> 8);
                     RhoValue* g = globalSlot(chunk(), nameIdx, false);
@@ -1213,7 +1376,7 @@ private:
                     reload();
                     break;
                 }
-                case Opcode::STORE_GLOBAL: {
+                RHO_CASE(STORE_GLOBAL) {
                     size_t nameIdx = static_cast<size_t>(operand);
                     if (nameIdx >= chunk().names.size())
                         throw VMError("STORE_GLOBAL: name index out of range");
@@ -1224,107 +1387,84 @@ private:
                     break;
                 }
 
-                case Opcode::POP:
+                RHO_CASE(POP)
                     pop();
                     break;
-                case Opcode::DUP:
+                RHO_CASE(DUP)
                     push(peek(0));
                     break;
 
-                case Opcode::ADD:
-                case Opcode::SUB:
-                case Opcode::MUL:
-                case Opcode::DIV:
-                case Opcode::MOD: {
-                    if (fastBinary(op)) break;
-                    RhoValue right = pop();
-                    RhoValue left  = pop();
-                    push(applyBinaryOp(op, left, right));
-                    break;
-                }
-                case Opcode::NEGATE: {
+                RHO_BINARY(ADD)
+                RHO_BINARY(SUB)
+                RHO_BINARY(MUL)
+                RHO_BINARY(DIV)
+                RHO_BINARY(MOD)
+                RHO_BINARY_LOCAL(ADD, ADD_LOCAL_CONST, constants[instr.aux])
+                RHO_BINARY_LOCAL(SUB, SUB_LOCAL_CONST, constants[instr.aux])
+                RHO_BINARY_LOCAL(ADD, ADD_LOCAL_LOCAL, stack_[bp + instr.aux])
+                RHO_BINARY_LOCAL(SUB, SUB_LOCAL_LOCAL, stack_[bp + instr.aux])
+                RHO_CASE(NEGATE) {
                     RhoValue v = pop();
                     push(evaluator().vmUnaryOp(UnaryOp::Neg, v, currentLoc()));
                     break;
                 }
-                case Opcode::BIT_NOT: {
+                RHO_CASE(BIT_NOT) {
                     RhoValue v = pop();
                     push(evaluator().vmUnaryOp(UnaryOp::BitNot, v, currentLoc()));
                     break;
                 }
-                case Opcode::BIT_AND:
-                case Opcode::BIT_OR:
-                case Opcode::BIT_XOR:
-                case Opcode::SHL:
-                case Opcode::SHR: {
+                RHO_CASE(BIT_AND)
+                RHO_CASE(BIT_OR)
+                RHO_CASE(BIT_XOR)
+                RHO_CASE(SHL)
+                RHO_CASE(SHR) {
                     RhoValue right = pop();
                     RhoValue left  = pop();
                     push(applyBinaryOp(op, left, right));
                     break;
                 }
 
-                case Opcode::EQ:
-                case Opcode::NE:
-                case Opcode::LT:
-                case Opcode::GT:
-                case Opcode::LE:
-                case Opcode::GE: {
-                    if (fastBinary(op)) break;
-                    RhoValue right = pop();
-                    RhoValue left  = pop();
-                    push(applyBinaryOp(op, left, right));
-                    break;
-                }
+                RHO_BINARY(EQ)
+                RHO_BINARY(NE)
+                RHO_BINARY(LT)
+                RHO_BINARY(GT)
+                RHO_BINARY(LE)
+                RHO_BINARY(GE)
 
-                case Opcode::NOT: {
+                RHO_CASE(NOT) {
                     RhoValue v = pop();
                     push(RhoValue{!isTruthy(v)});
                     break;
                 }
 
-                case Opcode::JUMP:
+                RHO_CASE(JUMP)
                     ip = static_cast<size_t>(operand);
                     break;
 
-                case Opcode::JUMP_IF_FALSE:
+                RHO_CASE(JUMP_IF_FALSE)
                     if (!popTruthy())
                         ip = static_cast<size_t>(operand);
                     break;
-                case Opcode::JUMP_IF_TRUE:
+                RHO_CASE(JUMP_IF_TRUE)
                     if (popTruthy())
                         ip = static_cast<size_t>(operand);
                     break;
-                case Opcode::JUMP_IF_NOT_EQ:
-                case Opcode::JUMP_IF_NOT_NE:
-                case Opcode::JUMP_IF_NOT_LT:
-                case Opcode::JUMP_IF_NOT_GT:
-                case Opcode::JUMP_IF_NOT_LE:
-                case Opcode::JUMP_IF_NOT_GE: {
-                    Opcode cmp = static_cast<Opcode>(static_cast<int>(Opcode::EQ) +
-                        (static_cast<int>(op) - static_cast<int>(Opcode::JUMP_IF_NOT_EQ)));
-                    if (fastBinary(cmp)) {
-                        // fastBinary left a bool on the stack: consume it.
-                        if (!std::get<bool>(stack_.back()))
-                            ip = static_cast<size_t>(operand);
-                        stack_.pop_back();
-                        break;
-                    }
-                    RhoValue right = pop();
-                    RhoValue left  = pop();
-                    if (!isTruthy(applyBinaryOp(cmp, left, right)))
-                        ip = static_cast<size_t>(operand);
-                    break;
-                }
-                case Opcode::JUMP_IF_FALSE_PEEK:
+                RHO_BRANCH(EQ)
+                RHO_BRANCH(NE)
+                RHO_BRANCH(LT)
+                RHO_BRANCH(GT)
+                RHO_BRANCH(LE)
+                RHO_BRANCH(GE)
+                RHO_CASE(JUMP_IF_FALSE_PEEK)
                     if (!isTruthy(peek(0)))
                         ip = static_cast<size_t>(operand);
                     break;
-                case Opcode::JUMP_IF_TRUE_PEEK:
+                RHO_CASE(JUMP_IF_TRUE_PEEK)
                     if (isTruthy(peek(0)))
                         ip = static_cast<size_t>(operand);
                     break;
 
-                case Opcode::CALL: {
+                RHO_CASE(CALL) {
                     int argc = operand;
                     if (stack_.size() < static_cast<size_t>(argc) + 1)
                         throw VMError("Stack underflow");
@@ -1335,7 +1475,7 @@ private:
                     break;
                 }
 
-                case Opcode::CALL_BUILTIN: {
+                RHO_CASE(CALL_BUILTIN) {
                     // Encoding: (name_idx << 8) | argc
                     int argc    = operand & 0xFF;
                     int nameIdx = (operand >> 8) & 0xFFFFFF;
@@ -1365,7 +1505,7 @@ private:
                     break;
                 }
 
-                case Opcode::CALL_MODULE: {
+                RHO_CASE(CALL_MODULE) {
                     // operand = name_idx.  The next instruction encodes argc.
                     int nameIdx = operand;
                     if (nameIdx >= static_cast<int>(chunk().names.size()))
@@ -1402,7 +1542,7 @@ private:
                     break;
                 }
 
-                case Opcode::LOAD_MODULE_CONST: {
+                RHO_CASE(LOAD_MODULE_CONST) {
                     int nameIdx = operand;
                     if (nameIdx >= static_cast<int>(chunk().names.size()))
                         throw VMError("LOAD_MODULE_CONST: name index out of range");
@@ -1415,7 +1555,7 @@ private:
                     break;
                 }
 
-                case Opcode::RETURN: {
+                RHO_CASE(RETURN) {
                     size_t prevBp = bp;
                     leaveFrame();
 
@@ -1438,7 +1578,7 @@ private:
                     break;
                 }
 
-                case Opcode::RETURN_NULL: {
+                RHO_CASE(RETURN_NULL) {
                     size_t prevBp = bp;
                     leaveFrame();
 
@@ -1452,11 +1592,11 @@ private:
                     break;
                 }
 
-                case Opcode::MAKE_CLOSURE:
+                RHO_CASE(MAKE_CLOSURE)
                     doMakeClosure(operand);
                     break;
 
-                case Opcode::BUILD_VEC: {
+                RHO_CASE(BUILD_VEC) {
                     int count = operand;
                     Eigen::VectorXd vec(count);
                     for (int i = count - 1; i >= 0; --i) {
@@ -1465,7 +1605,7 @@ private:
                     push(RhoValue{vec});
                     break;
                 }
-                case Opcode::BUILD_MAT: {
+                RHO_CASE(BUILD_MAT) {
                     int rows = (operand >> 16) & 0xFFFF;
                     int cols =  operand        & 0xFFFF;
                     Eigen::MatrixXd mat(rows, cols);
@@ -1479,7 +1619,7 @@ private:
                     push(RhoValue{mat});
                     break;
                 }
-                case Opcode::BUILD_SET: {
+                RHO_CASE(BUILD_SET) {
                     int count = operand;
                     auto set = std::make_shared<RhoSet>();
                     std::vector<RhoValue> elems(static_cast<size_t>(count));
@@ -1490,7 +1630,7 @@ private:
                     push(RhoValue{set});
                     break;
                 }
-                case Opcode::BUILD_TUPLE: {
+                RHO_CASE(BUILD_TUPLE) {
                     int count = operand;
                     std::vector<RhoValue> elems(static_cast<size_t>(count));
                     for (int i = count - 1; i >= 0; --i)
@@ -1498,7 +1638,7 @@ private:
                     push(RhoValue{std::make_shared<RhoTuple>(std::move(elems))});
                     break;
                 }
-                case Opcode::BUILD_RECORD: {
+                RHO_CASE(BUILD_RECORD) {
                     // operand = number of key/value pairs
                     int count = operand;
                     auto rec = std::make_shared<RhoRecord>();
@@ -1518,7 +1658,7 @@ private:
                     push(RhoValue{rec});
                     break;
                 }
-                case Opcode::BUILD_ARR: {
+                RHO_CASE(BUILD_ARR) {
                     int count = operand;
                     auto arr = std::make_shared<RhoArray>();
                     std::vector<RhoValue> elems(static_cast<size_t>(count));
@@ -1529,7 +1669,7 @@ private:
                     push(RhoValue{arr});
                     break;
                 }
-                case Opcode::BUILD_MAP: {
+                RHO_CASE(BUILD_MAP) {
                     // The count of pairs was pushed as an integer constant before BUILD_MAP.
                     // Pop it from the stack.
                     RhoValue countVal = pop();
@@ -1550,7 +1690,7 @@ private:
                     break;
                 }
 
-                case Opcode::INDEX_GET: {
+                RHO_CASE(INDEX_GET) {
                     RhoValue idx       = pop();
                     RhoValue container = pop();
                     const auto* vec = rhoGetIf<Eigen::VectorXd>(&container);
@@ -1562,27 +1702,30 @@ private:
                     }
                     break;
                 }
-                case Opcode::INDEX_GET_VAR:
+                RHO_CASE(INDEX_GET_VAR)
                     indexGetVar(operand);
                     break;
-                case Opcode::INDEX_SET_VAR:
+                RHO_CASE(INDEX_SET_VAR)
                     indexSetVar(operand);
                     break;
-                case Opcode::INDEX_GET_2D: {
+                RHO_CASE(APPEND_VAR)
+                    appendVar(operand);
+                    break;
+                RHO_CASE(INDEX_GET_2D) {
                     RhoValue idx2      = pop();
                     RhoValue idx1      = pop();
                     RhoValue container = pop();
                     push(evaluator().vmIndexGet(container, {idx1, idx2}, currentLoc()));
                     break;
                 }
-                case Opcode::INDEX_SET: {
+                RHO_CASE(INDEX_SET) {
                     RhoValue val       = pop();
                     RhoValue idx       = pop();
                     RhoValue container = pop();
                     push(evaluator().vmIndexSet(container, {idx}, val, currentLoc()));  // compiler stores it back
                     break;
                 }
-                case Opcode::INDEX_SET_2D: {
+                RHO_CASE(INDEX_SET_2D) {
                     RhoValue val       = pop();
                     RhoValue idx2      = pop();
                     RhoValue idx1      = pop();
@@ -1590,7 +1733,7 @@ private:
                     push(evaluator().vmIndexSet(container, {idx1, idx2}, val, currentLoc()));
                     break;
                 }
-                case Opcode::MEMBER_GET: {
+                RHO_CASE(MEMBER_GET) {
                     size_t nameIdx = static_cast<size_t>(operand);
                     if (nameIdx >= chunk().names.size())
                         throw VMError("MEMBER_GET: name index out of range");
@@ -1607,7 +1750,7 @@ private:
                     }
                     break;
                 }
-                case Opcode::SLICE_ND: {
+                RHO_CASE(SLICE_ND) {
                     size_t n = static_cast<size_t>(operand) * 2;
                     if (stack_.size() < n + 1) throw VMError("Stack underflow");
                     std::vector<RhoValue> bounds(std::make_move_iterator(stack_.end() - static_cast<ptrdiff_t>(n)),
@@ -1618,14 +1761,18 @@ private:
                     break;
                 }
 
-                case Opcode::COERCE: {
+                RHO_CASE(COERCE) {
                     RhoType target = static_cast<RhoType>(operand);
+                    const RhoValue& top = peek(0);
+                    if ((target == RhoType::Float64 && std::holds_alternative<double>(top)) ||
+                        (target == RhoType::Int && std::holds_alternative<int64_t>(top)))
+                        break;
                     RhoValue v = pop();
                     push(coerceValue(v, target));
                     break;
                 }
 
-                case Opcode::THROW: {
+                RHO_CASE(THROW) {
                     RhoValue exVal = pop();
                     // Convert to string if not already, for display.
                     // We keep the original value for the catch handler.
@@ -1633,7 +1780,7 @@ private:
                     reload();
                     break;
                 }
-                case Opcode::SETUP_TRY: {
+                RHO_CASE(SETUP_TRY) {
                     TryFrame tf;
                     tf.catchTarget = operand;
                     tf.stackDepth  = stack_.size();
@@ -1643,11 +1790,11 @@ private:
                     tryStack_.push_back(tf);
                     break;
                 }
-                case Opcode::TEAR_DOWN_TRY:
+                RHO_CASE(TEAR_DOWN_TRY)
                     if (!tryStack_.empty())
                         tryStack_.pop_back();
                     break;
-                case Opcode::CATCH_BIND: {
+                RHO_CASE(CATCH_BIND) {
                     // TOS is the exception value pushed by handleException.
                     size_t slot = bp + static_cast<size_t>(operand);
                     if (slot >= stack_.size())
@@ -1656,34 +1803,37 @@ private:
                     break;
                 }
 
-                case Opcode::MAKE_ITER: {
+                RHO_CASE(MAKE_ITER) {
                     RhoValue iterable = pop();
                     iterStack_.push_back(std::make_shared<RhoIterator>(iterable));
                     break;
                 }
-                case Opcode::ITER_NEXT: {
+                RHO_CASE(ITER_NEXT) {
                     if (iterStack_.empty())
                         throw VMError("ITER_NEXT: iterator stack is empty");
                     auto& iter = iterStack_.back();
-                    if (!iter->hasNext()) {
+                    int64_t value = 0;
+                    if (iter->nextFromRange(value)) {
+                        stack_.emplace_back(std::in_place_type<int64_t>, value);
+                    } else if (!iter->hasNext()) {
                         ip = static_cast<size_t>(operand);
                     } else {
                         push(iter->next());
                     }
                     break;
                 }
-                case Opcode::ITER_POP:
+                RHO_CASE(ITER_POP)
                     if (!iterStack_.empty())
                         iterStack_.pop_back();
                     break;
 
-                case Opcode::MATCH_EQ: {
+                RHO_CASE(MATCH_EQ) {
                     RhoValue b = pop();
                     RhoValue a = pop();
                     push(RhoValue{evaluator().vmValuesEqual(a, b)});
                     break;
                 }
-                case Opcode::COERCE_LOCAL: {
+                RHO_CASE(COERCE_LOCAL) {
                     RhoValue& v = stack_[bp + static_cast<size_t>(operand >> 1)];
                     if (operand & 1) {
                         if (const auto* i = std::get_if<int64_t>(&v)) setScalar<double>(v, static_cast<double>(*i));
@@ -1692,7 +1842,7 @@ private:
                     }
                     break;
                 }
-                case Opcode::CALL_METHOD: {
+                RHO_CASE(CALL_METHOD) {
                     int argc = code[ip++].operand; cf->ip = ip;
                     size_t objIdx = stack_.size() - static_cast<size_t>(argc) - 1;
                     const std::string& member = chunk().names[static_cast<size_t>(operand)];
@@ -1717,24 +1867,24 @@ private:
                     reload();
                     break;
                 }
-                case Opcode::USING_ENTER:
+                RHO_CASE(USING_ENTER)
                     usings_.push_back(pop());
                     break;
-                case Opcode::USING_EXIT:
+                RHO_CASE(USING_EXIT)
                     closeUsings(usings_.size() - 1);
                     break;
 
-                case Opcode::KW_NAMES: {
+                RHO_CASE(KW_NAMES) {
                     const auto* names = rhoGetIf<std::string>(&chunk().constants[static_cast<size_t>(operand)]);
                     if (!names) throw VMError("KW_NAMES: constant is not a string");
                     pendingKw_ = names;
                     break;
                 }
 
-                case Opcode::NOP:
+                RHO_CASE(NOP)
                     break;
 
-                case Opcode::HALT: {
+                RHO_CASE(HALT) {
                     if (!stack_.empty())
                         return pop();
                     return RhoValue{int64_t(0)};
@@ -1747,6 +1897,17 @@ private:
             }
         } // end while(true)
     } // end dispatch()
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+#undef RHO_CASE
+#undef RHO_UPDATE
+#undef RHO_BINARY
+#undef RHO_BINARY_FUSED
+#undef RHO_BINARY_LOCAL
+#undef RHO_BRANCH
+#undef RHO_BRANCH_FUSED
 
 }; // class VM
 

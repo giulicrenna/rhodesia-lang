@@ -1,0 +1,111 @@
+// The VM merges operands, comparisons and `x = x + k` into single instructions.
+// Every line must print the same as the tree-walking evaluator.
+
+// globals
+int: g = 10
+g = g + 5
+g = g - 3
+println(g, " ", g + 1, " ", g - 1, " ", g * 2, " ", g / 5, " ", g % 5)
+println(g == 12, g != 12, g < 12, g > 11, g <= 12, g >= 13)
+float64: f = 1.5
+f = f + 1
+f = f - 2
+println(f)
+
+// locals, with a local as right operand
+fun locals(int: n) -> int {
+    int: acc = 0
+    int: i = 0
+    int: two = 2
+    while i < n {
+        if i % two == 0 { acc = acc + i }
+        if i >= two { acc = acc - 1 }
+        i = i + 1
+    }
+    return acc
+}
+println(locals(10))
+
+fun floats(float64: x) -> float64 {
+    float64: y = 2.5
+    x = x + 1
+    x = x - 3
+    if x < y { return x * y }
+    return x / y
+}
+println(floats(1.0), " ", floats(10.0))
+
+// upvalues are not merged, but the captured local still behaves
+fun counter() -> int {
+    int: c = 0
+    fun bump() -> int {
+        c = c + 1
+        return c
+    }
+    bump()
+    return bump()
+}
+println(counter())
+
+// other numeric types
+int8: small = 100
+try { println(small + 1) } catch e { println(e) }
+try { small = small + 1 } catch e { println(e) }
+
+// a jump lands between the load and the operator: no merge
+for k in range(0, 2) {
+    bool: flag = k == 0
+    int: a = 3
+    println(10 + (flag ? a : 1), " ", (flag ? a : 1) < 2)
+    a = (flag ? a : 7) + 1
+    println(a)
+}
+
+// strings and containers take the generic path
+str: s = "a"
+try { s = s + "b" } catch e { println(e) }
+println(s, " ", s == "a", " ", s != "a")
+try { println(s < "b") } catch e { println(e) }
+vec: v = [1, 2, 3]
+v = v + 1
+mat: m = [[1, 2], [3, 4]]
+println(v, " ", v * 2, " ", v[0], " ", m[1, 0])
+println(math.sum(v - v[0]))
+
+// errors keep their message
+try { println(g % 0) } catch e { println(e) }
+try { println(g / 0) } catch e { println(e) }
+try { if s < 1 { println("no") } } catch e { println(e) }
+try { s = s - 1 } catch e { println(e) }
+try { g = g + 1.5 } catch e { println(e) }
+
+fun wrongType(str: p) -> void {
+    p = p + 1
+}
+try { wrongType(5) } catch e { println(e) }
+println(g)
+
+// a local left operand is merged into the addition or subtraction too
+fun pairs(int: a, int: b) -> int {
+    int: c = a + 1
+    int: d = a - b
+    c = c + b
+    c = b - 1
+    d = d - d
+    return c * 100 + d + (a + b) - (a - 1)
+}
+println(pairs(7, 3))
+
+fun keepsOperand(vec: w) -> void {
+    vec: z = w + 1
+    println(w, " ", z, " ", w - w)
+}
+keepsOperand([1, 2])
+
+fun badOperands(str: t, int: n) -> void {
+    try { println(t - 1) } catch e { println(e) }
+    try { println(n + t) } catch e { println(e) }
+    try { n = n + t } catch e { println(e) }
+    println(n)
+}
+badOperands("x", 4)

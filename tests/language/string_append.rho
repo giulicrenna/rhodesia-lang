@@ -1,0 +1,49 @@
+// x = string.concat(x, ...) is appended in place by the VM; results must not change.
+str: text = "a"
+text = string.concat(text, "b")
+text = string.concat(text, "c", "d")
+println(text)
+
+// the variable as one of its own pieces
+text = string.concat(text, text)
+println(text)
+
+// a copy taken before appending is independent
+str: before = text
+text = string.concat(text, "!")
+println(before)
+println(text)
+
+// a user function in the arguments may reassign the variable
+fun clobber() -> str {
+    text = "zzz"
+    return "?"
+}
+text = string.concat(text, clobber())
+println(text)
+
+fun build(int: n) -> str {
+    str: out = ""
+    int: i = 0
+    while i < n {
+        out = string.concat(out, string.from(i), ",")
+        i = i + 1
+    }
+    return out
+}
+println(build(5))
+
+try {
+    text = string.concat(text, 1)
+} catch e {
+    println("caught")
+}
+println(text)
+
+int: number = 7
+try {
+    number = string.concat(number, "x")
+} catch e {
+    println("caught")
+}
+println(number)

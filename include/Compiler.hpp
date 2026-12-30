@@ -239,17 +239,17 @@ public:
 
         chunk().curLoc = node.location;
         switch (node.op) {
-            case BinaryOp::Add: chunk().emit(Opcode::ADD); break;
-            case BinaryOp::Sub: chunk().emit(Opcode::SUB); break;
-            case BinaryOp::Mul: chunk().emit(Opcode::MUL); break;
-            case BinaryOp::Div: chunk().emit(Opcode::DIV); break;
-            case BinaryOp::Mod: chunk().emit(Opcode::MOD); break;
-            case BinaryOp::Eq:  chunk().emit(Opcode::EQ);  break;
-            case BinaryOp::Ne:  chunk().emit(Opcode::NE);  break;
-            case BinaryOp::Lt:  chunk().emit(Opcode::LT);  break;
-            case BinaryOp::Gt:  chunk().emit(Opcode::GT);  break;
-            case BinaryOp::Le:  chunk().emit(Opcode::LE);  break;
-            case BinaryOp::Ge:  chunk().emit(Opcode::GE);  break;
+            case BinaryOp::Add: emitBinary(Opcode::ADD); break;
+            case BinaryOp::Sub: emitBinary(Opcode::SUB); break;
+            case BinaryOp::Mul: emitBinary(Opcode::MUL); break;
+            case BinaryOp::Div: emitBinary(Opcode::DIV); break;
+            case BinaryOp::Mod: emitBinary(Opcode::MOD); break;
+            case BinaryOp::Eq:  emitBinary(Opcode::EQ);  break;
+            case BinaryOp::Ne:  emitBinary(Opcode::NE);  break;
+            case BinaryOp::Lt:  emitBinary(Opcode::LT);  break;
+            case BinaryOp::Gt:  emitBinary(Opcode::GT);  break;
+            case BinaryOp::Le:  emitBinary(Opcode::LE);  break;
+            case BinaryOp::Ge:  emitBinary(Opcode::GE);  break;
             case BinaryOp::BitAnd: chunk().emit(Opcode::BIT_AND); break;
             case BinaryOp::BitOr:  chunk().emit(Opcode::BIT_OR);  break;
             case BinaryOp::BitXor: chunk().emit(Opcode::BIT_XOR); break;
@@ -270,16 +270,75 @@ public:
         }
     }
 
-    /** JUMP_IF_FALSE, fused with a just-emitted comparison unless a jump targets the current end. */
+    /** True if the last instruction can be merged into the next one: no jump lands after it. */
+    static bool canFuse(const Chunk& c) {
+        return !c.code.empty() && c.labelPos != static_cast<int>(c.code.size());
+    }
+
+    static Opcode shifted(Opcode op, Opcode from, Opcode to) {
+        return static_cast<Opcode>(static_cast<int>(to) + static_cast<int>(op) - static_cast<int>(from));
+    }
+
+    /** Emits a binary operator, absorbing a right operand just loaded from a constant or a local. */
+    void emitBinary(Opcode op) {
+        Chunk& c = chunk();
+        if (canFuse(c)) {
+            Instruction& last = c.code.back();
+            const bool isConst = last.op == Opcode::LOAD_CONST;
+            if ((isConst || last.op == Opcode::LOAD_LOCAL) && last.operand <= UINT16_MAX) {
+                const Opcode first = isConst ? Opcode::ADD_CONST : Opcode::ADD_LOCAL;
+                const int index = op <= Opcode::MOD
+                    ? static_cast<int>(op) - static_cast<int>(Opcode::ADD)
+                    : static_cast<int>(op) - static_cast<int>(Opcode::EQ)
+                      + static_cast<int>(Opcode::MOD) - static_cast<int>(Opcode::ADD) + 1;
+                last.op = static_cast<Opcode>(static_cast<int>(first) + index);
+                c.locs.back() = c.curLoc;
+                if (op == Opcode::ADD || op == Opcode::SUB) fuseLeftLocal(c);
+                return;
+            }
+        }
+        c.emit(op);
+    }
+
+    /** Merges a LOAD_LOCAL into the fused ADD / SUB that follows it. */
+    static void fuseLeftLocal(Chunk& c) {
+        const size_t size = c.code.size();
+        if (size < 2 || c.labelPos == static_cast<int>(size) - 1) return;
+        const Instruction left = c.code[size - 2];
+        const Instruction op = c.code[size - 1];
+        if (left.op != Opcode::LOAD_LOCAL) return;
+
+        const bool isConst = op.op == Opcode::ADD_CONST || op.op == Opcode::SUB_CONST;
+        const bool isAdd = op.op == Opcode::ADD_CONST || op.op == Opcode::ADD_LOCAL;
+        Instruction fused(isConst ? (isAdd ? Opcode::ADD_LOCAL_CONST : Opcode::SUB_LOCAL_CONST)
+                                  : (isAdd ? Opcode::ADD_LOCAL_LOCAL : Opcode::SUB_LOCAL_LOCAL),
+                          left.operand);
+        fused.aux = static_cast<uint16_t>(op.operand);
+        c.code[size - 2] = fused;
+        c.locs[size - 2] = c.locs[size - 1];
+        c.code.pop_back();
+        c.locs.pop_back();
+    }
+
+    /** JUMP_IF_FALSE, fused with a just-emitted comparison. */
     int emitJumpIfFalse() {
         Chunk& c = chunk();
-        if (!c.code.empty() && c.labelPos != static_cast<int>(c.code.size())) {
-            Opcode last = c.code.back().op;
-            if (last >= Opcode::EQ && last <= Opcode::GE) {
+        if (canFuse(c)) {
+            const Instruction last = c.code.back();
+            const auto within = [&](Opcode from, Opcode to) { return last.op >= from && last.op <= to; };
+            Opcode branch = Opcode::NOP;
+            if (within(Opcode::EQ, Opcode::GE))
+                branch = shifted(last.op, Opcode::EQ, Opcode::JUMP_IF_NOT_EQ);
+            else if (within(Opcode::EQ_CONST, Opcode::GE_CONST))
+                branch = shifted(last.op, Opcode::EQ_CONST, Opcode::JUMP_IF_NOT_EQ_CONST);
+            else if (within(Opcode::EQ_LOCAL, Opcode::GE_LOCAL))
+                branch = shifted(last.op, Opcode::EQ_LOCAL, Opcode::JUMP_IF_NOT_EQ_LOCAL);
+            if (branch != Opcode::NOP) {
                 c.code.pop_back();
                 c.locs.pop_back();
-                return c.emitJump(static_cast<Opcode>(
-                    static_cast<int>(Opcode::JUMP_IF_NOT_EQ) + (static_cast<int>(last) - static_cast<int>(Opcode::EQ))));
+                const int jump = c.emitJump(branch);
+                c.code[jump].aux = static_cast<uint16_t>(last.operand);
+                return jump;
             }
         }
         return c.emitJump(Opcode::JUMP_IF_FALSE);
@@ -532,6 +591,7 @@ public:
     void visit(AssignmentNode& node) override {
         if (node.indices.empty()) {
             // Simple variable assignment
+            if (tryAppend(node)) return;
             node.value->accept(*this);
             emitStore(node.name, /*typed=*/true);
         } else if (node.indices.size() <= 2 &&
@@ -1248,6 +1308,24 @@ private:
         return true;
     }
 
+    /** `x = string.concat(x, a, ...)` appends to x, so building a string in a loop stays linear. */
+    bool tryAppend(AssignmentNode& node) {
+        constexpr size_t maxPieces = 15;  // the dims field of the operand has 4 bits
+        const auto* call = dynamic_cast<const MemberAccessNode*>(node.value.get());
+        if (!call || !call->isCalled || call->object != "string" || call->member != "concat")
+            return false;
+        const auto& args = call->arguments;
+        if (args.size() < 2 || args.size() - 1 > maxPieces) return false;
+        for (const auto& arg : args)
+            if (!arg.name.empty()) return false;
+        const auto* head = dynamic_cast<const IdentifierNode*>(args.front().value.get());
+        if (!head || head->name != node.name) return false;
+
+        return tryInPlace(Opcode::APPEND_VAR, node.name, args.size() - 1, call->location, [&] {
+            for (size_t i = 1; i < args.size(); ++i) args[i].value->accept(*this);
+        });
+    }
+
     static bool callsUserCode(const Chunk& c, size_t from) {
         for (size_t i = from; i < c.code.size(); ++i) {
             const Opcode op = c.code[i].op;
@@ -1289,6 +1367,7 @@ private:
         int localIdx = resolveLocal(current_, name);
         if (localIdx != -1) {
             RhoType t = current_->locals[localIdx].type;
+            if (fuseUpdate(name, Opcode::LOAD_LOCAL, localIdx, typed ? t : RhoType::Unknown)) return;
             if (typed && isCheckedType(t)) {
                 chunk().emit(Opcode::STORE_LOCAL_T, (static_cast<int32_t>(t) << 20) | localIdx);
                 chunk().emit(Opcode::NOP, chunk().addName(name));
@@ -1304,10 +1383,53 @@ private:
         }
         int nameIdx = chunk().addName(name);
         auto gt = globalTypes_.find(name);
+        const RhoType want = typed && gt != globalTypes_.end() ? gt->second : RhoType::Unknown;
+        if (fuseUpdate(name, Opcode::LOAD_GLOBAL, nameIdx, want)) return;
         if (typed && gt != globalTypes_.end() && isCheckedType(gt->second))
             chunk().emit(Opcode::STORE_GLOBAL_T, (static_cast<int32_t>(gt->second) << 20) | nameIdx);
         else
             chunk().emit(Opcode::STORE_GLOBAL, nameIdx);
+    }
+
+    /** Rewrites `LOAD x; ADD_CONST/SUB_CONST k` + the pending store of x into one instruction. */
+    bool fuseUpdate(const std::string& name, Opcode load, int index, RhoType want) {
+        Chunk& c = chunk();
+        const size_t size = c.code.size();
+        if (size < 1 || !canFuse(c) || index > 0xFFFFF) return false;
+        const Instruction op = c.code[size - 1];
+        bool add = false;
+        size_t start = size - 1;  // first instruction being replaced
+        if (load == Opcode::LOAD_LOCAL) {  // already a single LOAD_LOCAL + constant
+            if ((op.op != Opcode::ADD_LOCAL_CONST && op.op != Opcode::SUB_LOCAL_CONST) ||
+                op.operand != index)
+                return false;
+            add = op.op == Opcode::ADD_LOCAL_CONST;
+        } else {
+            if (size < 2 || c.labelPos == static_cast<int>(size) - 1) return false;
+            const Instruction source = c.code[size - 2];
+            if ((op.op != Opcode::ADD_CONST && op.op != Opcode::SUB_CONST) ||
+                source.op != load || source.operand != index)
+                return false;
+            add = op.op == Opcode::ADD_CONST;
+            start = size - 2;
+        }
+
+        const Opcode fused = load == Opcode::LOAD_LOCAL
+            ? (add ? Opcode::INC_LOCAL : Opcode::DEC_LOCAL)
+            : (add ? Opcode::INC_GLOBAL : Opcode::DEC_GLOBAL);
+        const RhoType checked = isCheckedType(want) ? want : RhoType::Unknown;
+        const SourceLocation variableLoc = c.locs[start];
+        const SourceLocation operatorLoc = c.locs[size - 1];
+        const int constant = load == Opcode::LOAD_LOCAL ? op.aux : op.operand;
+        c.code.resize(start);
+        c.locs.resize(start);
+        c.curLoc = operatorLoc;
+        const int at = c.emit(fused, (static_cast<int32_t>(checked) << 20) | index);
+        c.code[at].aux = static_cast<uint16_t>(constant);
+        c.curLoc = variableLoc;
+        c.emit(Opcode::NOP, c.addName(name));
+        c.curLoc = operatorLoc;
+        return true;
     }
 
     std::unordered_map<std::string, RhoType> globalTypes_;  ///< declared type of top-level variables
