@@ -33,6 +33,7 @@
   - **Numerical Module**: Integration, differentiation, polynomial fitting, equation solving
   - **String Module**: Text manipulation, search, transformation, validation
   - **Net Module**: TCP sockets and HTTP/1.1 client (`net.http_get`, `net.socket`, …)
+- **Files**: Built-in [`fs`](docs/standard-library/fs.md) (directories, paths, atomic writes, locks) and [`zip`](docs/standard-library/zip.md) modules
 - **Networking**: Built-in `net` module for TCP sockets and HTTP requests (no dependencies)
 - **Clean Syntax**: Intuitive declaration syntax: `type: name = value`
 - **Module System**: Import and organize code with selective imports and aliases
@@ -51,10 +52,10 @@
 ```bash
 # Ubuntu/Debian
 sudo apt update
-sudo apt install build-essential cmake libeigen3-dev
+sudo apt install build-essential cmake libeigen3-dev zlib1g-dev
 
 # Fedora
-sudo dnf install gcc-c++ cmake eigen3-devel
+sudo dnf install gcc-c++ cmake eigen3-devel zlib-devel
 
 # macOS (Homebrew)
 brew install cmake eigen
@@ -66,14 +67,8 @@ brew install cmake eigen
 git clone https://github.com/giulicrenna/rhodesia-lang.git
 cd rhodesia-lang
 
-# Configure once
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-
-# Build (recommended)
-cmake --build build -j$(nproc)
-
-# Or build explicitly with make
-make -C build -j$(nproc)
+cmake -S . -B build
+cmake --build build -j 4
 ```
 
 #### Build on Windows (MinGW)
@@ -89,11 +84,11 @@ choco install mingw cmake eigen -y
 $env:Path = "C:\ProgramData\mingw64\mingw64\bin;C:\Program Files\CMake\bin;" + $env:Path
 
 # 3. Configure and build (no Ninja required)
-cmake --fresh -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j 8
+cmake -S . -B build -G "MinGW Makefiles"
+cmake --build build -j 4
 
 # 4. Run
-.\build\rhodesia.exe -e "println(norm([3, 4]))"
+.\build\rhodesia.exe -e "println(math.norm([3, 4]))"
 ```
 
 - `choco install` needs an elevated shell; without it the install fails with
@@ -103,6 +98,7 @@ cmake --build build -j 8
   copied next to `rhodesia.exe` by the build.
 - If an earlier configure used a different generator or compiler, delete
   `build/` first; CMake will not switch generators in an existing build dir.
+- Other build problems: see [Build & Packaging](docs/tutorials/build.md#troubleshooting).
 
 #### Execution engines: bytecode VM (default) and `--eval`
 

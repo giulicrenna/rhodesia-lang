@@ -37,6 +37,7 @@ dnf install -q -y \
     xz-devel \
     ncurses-compat-libs \
     sqlite-devel \
+    eigen3-devel \
     tk-devel \
     libuuid-devel
 
@@ -51,10 +52,8 @@ fi
 # Build the project
 echo "Building Rhodesia..."
 cd /opt/rhodesia-lang
-mkdir -p build
-cd build
-cmake ..
-make
+cmake -S . -B build || exit 1
+cmake --build build -j "$(nproc)" || exit 1
 
 # Add Rhodesia to PATH
 if ! grep -q "/opt/rhodesia-lang/build" /etc/environment; then

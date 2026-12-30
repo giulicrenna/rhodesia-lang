@@ -24,19 +24,19 @@ Before you begin, make sure you have:
 - C++ compiler (GCC, Clang, or MSVC) with C++20 support
 - CMake 3.16 or higher
 - Eigen3 library
-- (Windows only) Ninja is recommended
+- (Windows) MinGW-w64 GCC
 
 ### Ubuntu / Debian
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake libeigen3-dev ninja-build
+sudo apt install build-essential cmake libeigen3-dev zlib1g-dev ninja-build
 ```
 
 ### Fedora
 
 ```bash
-sudo dnf install gcc-c++ cmake eigen3-devel ninja-build
+sudo dnf install gcc-c++ cmake eigen3-devel zlib-devel ninja-build
 ```
 
 ### macOS
@@ -47,11 +47,10 @@ brew install cmake eigen ninja
 
 ### Windows
 
-Install Visual Studio (with the C++ workload), then from a Developer PowerShell:
+From an elevated PowerShell, then open a new terminal:
 
 ```powershell
-cmake --version    # confirm 3.16+
-# Eigen3 is downloaded automatically via CMake FetchContent if not present
+choco install mingw cmake eigen -y
 ```
 
 ## Building from Source
@@ -66,17 +65,19 @@ cd rhodesia-lang
 2. Configure and build (Release by default):
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)      # Linux/macOS
-# or
-cmake --build build -j               # Windows
+cmake -S . -B build
+cmake --build build -j 4
 ```
+
+   On Windows add `-G "MinGW Makefiles"` to the first command.
 
 3. Verify:
 
 ```bash
-./build/rhodesia --version
+./build/rhodesia -e "println(1 + 1)"
 ```
+
+If the build fails, see [Troubleshooting](tutorials/build.md#troubleshooting).
 
 > Windows installer maintainers: see [Build & Packaging](tutorials/build.md) for
 > Inno Setup steps, CPack config, and the `--eval` toggle.

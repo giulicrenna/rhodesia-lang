@@ -77,7 +77,7 @@ If you prefer manual installation:
 
 1. Clone the repository: `git clone https://github.com/giulicrenna/rhodesia-lang.git`
 2. Install dependencies manually
-3. Build with: `mkdir build && cd build && cmake .. && make`
+3. Build with: `cmake -S . -B build && cmake --build build` (see [Build & Packaging](../../docs/tutorials/build.md))
 4. Add the build directory to your PATH
 
 ## Notes

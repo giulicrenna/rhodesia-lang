@@ -13,28 +13,31 @@ release artifacts (Windows installer, source tarballs).
 - C++ compiler with C++20 support (GCC 10+, Clang 13+, MSVC 19.30+).
 - CMake 3.16 or higher.
 - Eigen3 development files.
-- (Recommended on Windows) Ninja.
 
-## Configure and Build (Linux / macOS)
+| System | Install |
+|---|---|
+| Ubuntu / Debian | `sudo apt install build-essential cmake libeigen3-dev zlib1g-dev` |
+| Fedora | `sudo dnf install gcc-c++ cmake eigen3-devel zlib-devel` |
+| macOS | `brew install cmake eigen` |
+| Windows (elevated PowerShell) | `choco install mingw cmake eigen -y` |
+
+## Configure and Build
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
-./build/rhodesia --version
+cmake -S . -B build
+cmake --build build -j 4
 ```
 
-The default build type is `Release` (set in `CMakeLists.txt` if you don't
-override it on the command line).
+On Windows add `-G "MinGW Makefiles"` to the first command. The binary is left
+in `build/`.
 
-## Configure and Build (Windows)
+## Troubleshooting
 
-From a *Developer PowerShell* or *x64 Native Tools Command Prompt*:
-
-```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-.\build\rhodesia.exe --version
-```
+| Problem | Fix |
+|---|---|
+| `Could not find Eigen3` | Install it, or add `-DEigen3_DIR=<folder with Eigen3Config.cmake>` to `cmake -S . -B build` and run the build again. |
+| `File can't be removed and still exist` or `Permission denied` while linking | Close any running `rhodesia` (REPL or server) and build again. Folder syncing tools such as OneDrive can also hold the file for a moment. |
+| `does not match the generator used previously` | Delete `build/` and configure again. |
 
 ## Build Types
 
@@ -94,7 +97,7 @@ cd installer/windows
 
 The script:
 
-1. Downloads `rhodesia_win64.exe` from the latest GitHub release.
+1. Compiles `rhodesia.exe` from the local sources, without `-march=native`.
 2. Stages `LICENSE`, `README.md`, and `libs\*` into a staging folder.
 3. Invokes `ISCC.exe` (Inno Setup Compiler) on `rhodesia.iss`.
 

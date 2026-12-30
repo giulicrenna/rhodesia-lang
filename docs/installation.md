@@ -42,7 +42,7 @@ code --install-extension extension/RhodesiaLanguage-0.1.2.vsix
 ## Verify
 
 ```bash
-rhodesia --version     # should print 0.1.2
+rhodesia -e "println(1 + 1)"     # should print 2
 rhodesia -e 'println("hi from rhodesia")'
 ```
 

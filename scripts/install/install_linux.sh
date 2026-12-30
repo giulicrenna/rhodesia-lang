@@ -21,6 +21,8 @@ apt-get install -y -qq \
     git \
     g++ \
     make \
+    libeigen3-dev \
+    zlib1g-dev \
     libreadline-dev \
     libncurses-dev \
     libssl-dev \
@@ -56,10 +58,8 @@ fi
 # Build the project
 echo "Building Rhodesia..."
 cd /opt/rhodesia-lang
-mkdir -p build
-cd build
-cmake ..
-make
+cmake -S . -B build || exit 1
+cmake --build build -j "$(nproc)" || exit 1
 
 # Copy Rhodesia math libraries into installable libs directory
 LIB_TARGET="/opt/rhodesia-lang/libs"
