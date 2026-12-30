@@ -247,12 +247,25 @@ private:
         return std::make_unique<VarDeclNode>(type, name, std::move(init), loc);
     }
     
+    /** `name: ...` at statement level is a declaration with a misspelled type. */
+    static ParseError unknownType(const std::string& name, SourceLocation loc) {
+        static const std::unordered_map<std::string, std::string> aliases = {
+            {"float", "float64"}, {"double", "float64"}, {"string", "str"}, {"integer", "int"},
+            {"boolean", "bool"}, {"vector", "vec"}, {"matrix", "mat"}, {"array", "arr"}, {"dict", "map"}};
+        std::string msg = "Unknown type '" + name + "'";
+        if (auto it = aliases.find(name); it != aliases.end()) msg += ". Did you mean '" + it->second + "'?";
+        return ParseError(msg, loc);
+    }
+
     /**
      * @brief Parse expression statement or assignment
      */
     StmtPtr parseExprOrAssignment() {
         SourceLocation loc = peek().location;
         ExprPtr expr = parseExpression();
+
+        if (auto* id = dynamic_cast<IdentifierNode*>(expr.get()); id && check(TokenType::Colon))
+            throw unknownType(id->name, loc);
         
         // Check for assignment
         if (match(TokenType::Assign)) {

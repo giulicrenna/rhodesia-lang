@@ -376,7 +376,7 @@ public:
         // Check if this is tuple access
         if (std::holds_alternative<std::shared_ptr<RhoTuple>>(target) && node.indices.size() == 1) {
             node.indices[0]->accept(*this);
-            size_t idx = static_cast<size_t>(toInt(result_));
+            size_t idx = toIndex(result_, node.location);
             auto tup = std::get<std::shared_ptr<RhoTuple>>(target);
             try {
                 result_ = tup->get(idx);
@@ -389,9 +389,13 @@ public:
         // Check if this is array access
         if (std::holds_alternative<std::shared_ptr<RhoArray>>(target) && node.indices.size() == 1) {
             node.indices[0]->accept(*this);
-            size_t idx = static_cast<size_t>(toInt(result_));
+            size_t idx = toIndex(result_, node.location);
             auto arr = std::get<std::shared_ptr<RhoArray>>(target);
-            result_ = arr->get(idx);
+            try {
+                result_ = arr->get(idx);
+            } catch (const std::out_of_range& e) {
+                throw RuntimeError(e.what(), node.location);
+            }
             return;
         }
 
@@ -399,7 +403,7 @@ public:
         std::vector<size_t> indices;
         for (auto& idx : node.indices) {
             idx->accept(*this);
-            indices.push_back(static_cast<size_t>(toInt(result_)));
+            indices.push_back(toIndex(result_, node.location));
         }
 
         result_ = applyIndexing(target, indices, node.location);
@@ -416,12 +420,12 @@ public:
 
             if (slice.start.has_value()) {
                 slice.start.value()->accept(*this);
-                evalSlice.start = toInt(result_);  // Keep as int64_t to support negatives
+                evalSlice.start = toSignedIndex(result_, node.location);  // Keep as int64_t to support negatives
             }
 
             if (slice.end.has_value()) {
                 slice.end.value()->accept(*this);
-                evalSlice.end = toInt(result_);  // Keep as int64_t to support negatives
+                evalSlice.end = toSignedIndex(result_, node.location);  // Keep as int64_t to support negatives
             }
 
             evalSlices.push_back(evalSlice);
@@ -553,9 +557,13 @@ public:
             // Check if this is array assignment
             if (std::holds_alternative<std::shared_ptr<RhoArray>>(current) && node.indices.size() == 1) {
                 node.indices[0]->accept(*this);
-                size_t idx = static_cast<size_t>(toInt(result_));
+                size_t idx = toIndex(result_, node.location);
                 auto arr = std::get<std::shared_ptr<RhoArray>>(current);
-                arr->set(idx, newValue);
+                try {
+                    arr->set(idx, newValue);
+                } catch (const std::out_of_range& e) {
+                    throw RuntimeError(e.what(), node.location);
+                }
                 // No need to reassign, array is modified in place
                 return;
             }
@@ -565,7 +573,7 @@ public:
             std::vector<size_t> indices;
             for (auto& idx : node.indices) {
                 idx->accept(*this);
-                indices.push_back(static_cast<size_t>(toInt(result_)));
+                indices.push_back(toIndex(result_, node.location));
             }
 
             // Apply indexed assignment
@@ -881,7 +889,6 @@ public:
             importBuiltinModule("datetime", node.symbols, node.location);
             return;
         }
-
         // Load the module
         ProgramNode* moduleAst = moduleLoader_->loadModule(node.moduleName, node.location);
 
@@ -931,16 +938,21 @@ public:
             }
             if (const auto* tup = std::get_if<std::shared_ptr<RhoTuple>>(&target)) {
                 try {
-                    return (*tup)->get(static_cast<size_t>(toInt(idx[0])));
+                    return (*tup)->get(toIndex(idx[0], loc));
                 } catch (const std::out_of_range& e) {
                     throw RuntimeError(e.what(), loc);
                 }
             }
-            if (const auto* arr = std::get_if<std::shared_ptr<RhoArray>>(&target))
-                return (*arr)->get(static_cast<size_t>(toInt(idx[0])));
+            if (const auto* arr = std::get_if<std::shared_ptr<RhoArray>>(&target)) {
+                try {
+                    return (*arr)->get(toIndex(idx[0], loc));
+                } catch (const std::out_of_range& e) {
+                    throw RuntimeError(e.what(), loc);
+                }
+            }
         }
         std::vector<size_t> indices;
-        for (const auto& i : idx) indices.push_back(static_cast<size_t>(toInt(i)));
+        for (const auto& i : idx) indices.push_back(toIndex(i, loc));
         return applyIndexing(target, indices, loc);
     }
 
@@ -958,12 +970,16 @@ public:
                 }
             }
             if (const auto* arr = std::get_if<std::shared_ptr<RhoArray>>(&current)) {
-                (*arr)->set(static_cast<size_t>(toInt(idx[0])), value);
+                try {
+                    (*arr)->set(toIndex(idx[0], loc), value);
+                } catch (const std::out_of_range& e) {
+                    throw RuntimeError(e.what(), loc);
+                }
                 return current;
             }
         }
         std::vector<size_t> indices;
-        for (const auto& i : idx) indices.push_back(static_cast<size_t>(toInt(i)));
+        for (const auto& i : idx) indices.push_back(toIndex(i, loc));
         return applyIndexedAssignment(current, indices, value, loc);
     }
 
@@ -974,8 +990,8 @@ public:
         auto isNull = [](const RhoValue& v) { return std::holds_alternative<std::shared_ptr<RhoNull>>(v); };
         for (size_t i = 0; i + 1 < bounds.size(); i += 2) {
             EvaluatedSlice sl;
-            if (!isNull(bounds[i]))     sl.start = toInt(bounds[i]);
-            if (!isNull(bounds[i + 1])) sl.end   = toInt(bounds[i + 1]);
+            if (!isNull(bounds[i]))     sl.start = toSignedIndex(bounds[i], loc);
+            if (!isNull(bounds[i + 1])) sl.end   = toSignedIndex(bounds[i + 1], loc);
             slices.push_back(sl);
         }
         return applySlicing(target, slices, loc);
@@ -1381,6 +1397,28 @@ private:
         }
     }
 
+    static int64_t toSignedIndex(const RhoValue& value, SourceLocation loc) {
+        if (!isScalar(value) || std::holds_alternative<bool>(value))
+            throw TypeError("Index must be a number, got " + typeToString(getValueType(value)), loc);
+        return toInt(value);
+    }
+
+    /** Element index: negative values are only meaningful in slices. */
+    static size_t toIndex(const RhoValue& value, SourceLocation loc) {
+        const int64_t index = toSignedIndex(value, loc);
+        if (index < 0)
+            throw RuntimeError("Negative index " + std::to_string(index) +
+                               ". Indices start at 0; to count from the end use a slice such as v<-1:>", loc);
+        return static_cast<size_t>(index);
+    }
+
+    static std::string notIndexable(const RhoValue& target) {
+        std::string msg = "Cannot index a value of type " + typeToString(getValueType(target)) +
+                          "; [] works on vec, mat, arr, tuple and map";
+        if (rhoHolds<std::string>(target)) msg += ". For a character use string.at(s, i)";
+        return msg;
+    }
+
     /**
      * @brief Apply indexing operation
      */
@@ -1389,7 +1427,7 @@ private:
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                 if (indices.size() != 1) {
-                    throw RuntimeError("Vector indexing requires 1 index", loc);
+                    throw RuntimeError("Vector indexing requires 1 index, got " + std::to_string(indices.size()), loc);
                 }
                 size_t idx = indices[0];
                 if (idx >= static_cast<size_t>(arg.size())) {
@@ -1398,7 +1436,7 @@ private:
                 return arg(idx);
             } else if constexpr (std::is_same_v<T, Eigen::MatrixXd>) {
                 if (indices.size() != 2) {
-                    throw RuntimeError("Matrix indexing requires 2 indices", loc);
+                    throw RuntimeError("Matrix indexing requires 2 indices: m[row, col]", loc);
                 }
                 size_t row = indices[0], col = indices[1];
                 if (row >= static_cast<size_t>(arg.rows()) || col >= static_cast<size_t>(arg.cols())) {
@@ -1406,7 +1444,7 @@ private:
                 }
                 return arg(row, col);
             } else {
-                throw RuntimeError("Indexing only supported for vectors and matrices", loc);
+                throw RuntimeError(notIndexable(target), loc);
             }
         }, target);
     }
@@ -1420,7 +1458,7 @@ private:
             using T = std::decay_t<decltype(arg)>;
             if constexpr (std::is_same_v<T, Eigen::VectorXd>) {
                 if (indices.size() != 1) {
-                    throw RuntimeError("Vector indexing requires 1 index", loc);
+                    throw RuntimeError("Vector indexing requires 1 index, got " + std::to_string(indices.size()), loc);
                 }
                 size_t idx = indices[0];
                 if (idx >= static_cast<size_t>(arg.size())) {
@@ -1431,7 +1469,7 @@ private:
                 return result;
             } else if constexpr (std::is_same_v<T, Eigen::MatrixXd>) {
                 if (indices.size() != 2) {
-                    throw RuntimeError("Matrix indexing requires 2 indices", loc);
+                    throw RuntimeError("Matrix indexing requires 2 indices: m[row, col]", loc);
                 }
                 size_t row = indices[0], col = indices[1];
                 if (row >= static_cast<size_t>(arg.rows()) || col >= static_cast<size_t>(arg.cols())) {
@@ -1441,7 +1479,7 @@ private:
                 result(row, col) = toDouble(newValue);
                 return result;
             } else {
-                throw RuntimeError("Indexed assignment only supported for vectors and matrices", loc);
+                throw RuntimeError(notIndexable(target), loc);
             }
         }, target);
     }
@@ -1847,6 +1885,12 @@ private:
 
     RhoValue applyComparison(BinaryOp op, const RhoValue& left, const RhoValue& right,
                              SourceLocation loc) {
+        // null only equals null; ordering it is still a type error
+        const bool leftNull = std::holds_alternative<std::shared_ptr<RhoNull>>(left);
+        const bool rightNull = std::holds_alternative<std::shared_ptr<RhoNull>>(right);
+        if ((op == BinaryOp::Eq || op == BinaryOp::Ne) && (leftNull || rightNull))
+            return (leftNull && rightNull) == (op == BinaryOp::Eq);
+
         // String comparison: == and != (and lexicographic <, <=, >, >=)
         if (rhoHolds<std::string>(left) && rhoHolds<std::string>(right)) {
             const std::string& l = rhoGet<std::string>(left);

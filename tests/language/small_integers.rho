@@ -1,0 +1,12 @@
+// The 8-bit types print as numbers, alone and inside containers.
+int8: signed = 0 - 128
+uint8: unsigned = 200
+byte: raw = 65
+println(signed, " ", unsigned, " ", raw)
+
+arr: items = array.create(0)
+array.push(items, signed)
+array.push(items, unsigned)
+array.push(items, raw)
+println(items)
+println(string.format("{} {} {}", signed, unsigned, raw))

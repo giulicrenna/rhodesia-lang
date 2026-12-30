@@ -105,7 +105,8 @@ public:
         auto& currentScope = *scopes_.back();
         
         if (currentScope.find(name) != currentScope.end()) {
-            throw RuntimeError("Variable '" + name + "' already declared in this scope", loc);
+            throw RuntimeError("Variable '" + name + "' already declared in this scope. To change its value write: " +
+                               name + " = ...", loc);
         }
         
         currentScope[name] = Symbol(name, type, value, loc);

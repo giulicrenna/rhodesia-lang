@@ -157,6 +157,8 @@ public:
     }
 
     static RuntimeError undefinedFunction(const std::string& name, SourceLocation loc = {}) {
+        if (name == "exit" || name == "quit")
+            return RuntimeError("Undefined function '" + name + "'. Use os.exit(), or type exit in the REPL.", loc);
         return RuntimeError("Undefined function '" + name + "'. Check function name spelling or define it.", loc);
     }
 
@@ -165,6 +167,8 @@ public:
     }
 
     static RuntimeError indexOutOfBounds(size_t index, size_t size, SourceLocation loc = {}) {
+        if (size == 0)
+            return RuntimeError("Index " + std::to_string(index) + " out of bounds: the value is empty", loc);
         return RuntimeError("Index " + std::to_string(index) +
                           " out of bounds for size " + std::to_string(size) +
                           ". Valid indices are 0 to " + std::to_string(size - 1), loc);

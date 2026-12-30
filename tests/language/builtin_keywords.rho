@@ -1,0 +1,10 @@
+// Positional arguments take the first parameters, keywords the named ones.
+println(math.pow(2, 3))
+println(math.pow(2, exp: 3))
+println(math.pow(base: 2, exp: 3))
+println(math.pow(exp: 3, base: 2))
+println(math.dot([1, 2], b: [3, 4]))
+println(math.zeros(2, m: 3))
+
+try { math.pow(2, base: 3) } catch e { println("twice: ", string.contains(e, "multiple values")) }
+try { math.pow(2, other: 3) } catch e { println("unknown: ", string.contains(e, "other")) }

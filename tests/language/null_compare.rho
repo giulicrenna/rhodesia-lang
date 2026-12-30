@@ -1,0 +1,47 @@
+int: x = 5
+str: s = "a"
+println(x == null)
+println(x != null)
+println(null == x)
+println(s == null)
+println(null == null)
+println(null != null)
+println([1, 2] == null)
+println(0 == null)
+
+fun missing() -> null {
+    return null
+}
+
+if missing() == null {
+    println("es null")
+}
+if x != null {
+    println("tiene valor")
+}
+
+try {
+    println(x < null)
+} catch e {
+    println("caught")
+}
+try {
+    int: a = null
+} catch e {
+    println("caught")
+}
+try {
+    vec: v = null
+} catch e {
+    println("caught")
+}
+try {
+    map: m = null
+} catch e {
+    println("caught")
+}
+try {
+    arr: items = null
+} catch e {
+    println("caught")
+}

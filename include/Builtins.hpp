@@ -350,9 +350,16 @@ private:
         std::vector<RhoValue> args(paramNames.size());
         std::vector<bool> filled(paramNames.size(), false);
         std::vector<RhoValue> extraPositional;
+        size_t position = 0;
         for (const auto& ca : callArgs) {
             if (ca.name.empty()) {
-                extraPositional.push_back(evalArg(*ca.value));
+                if (position < paramNames.size() && !filled[position]) {
+                    args[position] = evalArg(*ca.value);
+                    filled[position] = true;
+                } else {
+                    extraPositional.push_back(evalArg(*ca.value));
+                }
+                ++position;
                 continue;
             }
             bool found = false;

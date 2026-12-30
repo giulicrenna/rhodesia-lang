@@ -1,0 +1,9 @@
+[line 3, col 16] Runtime error: Negative index -1. Indices start at 0; to count from the end use a slice such as v<-1:>
+[line 4, col 16] Runtime error: Index 3 out of bounds for size 3. Valid indices are 0 to 2
+[line 5, col 16] Type error: Index must be a number, got string
+[line 6, col 7] Runtime error: Negative index -1. Indices start at 0; to count from the end use a slice such as v<-1:>
+[line 7, col 16] Runtime error: Vector indexing requires 1 index, got 2
+[line 10, col 16] Runtime error: Negative index -1. Indices start at 0; to count from the end use a slice such as v<-1:>
+[line 13, col 16] Runtime error: Cannot index a value of type int; [] works on vec, mat, arr, tuple and map
+vec[1](30)
+30

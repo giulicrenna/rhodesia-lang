@@ -1,0 +1,16 @@
+vec: v = [10, 20, 30]
+
+try { println(v[-1]) } catch e { println(e) }
+try { println(v[3]) } catch e { println(e) }
+try { println(v["a"]) } catch e { println(e) }
+try { v[-1] = 0 } catch e { println(e) }
+try { println(v[0, 1]) } catch e { println(e) }
+
+tuple: t = (1, 2)
+try { println(t[-1]) } catch e { println(e) }
+
+int: n = 5
+try { println(n[0]) } catch e { println(e) }
+
+println(v<-1:>)
+println(v[2])

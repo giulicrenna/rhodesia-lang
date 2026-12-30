@@ -402,11 +402,11 @@ inline std::string valueToString(const RhoValue& value, int precision = 6) {
         using T = std::decay_t<decltype(arg)>;
         if constexpr (std::is_same_v<T, int64_t> || std::is_same_v<T, int32_t> ||
                       std::is_same_v<T, int16_t> || std::is_same_v<T, int8_t>) {
-            oss << arg;
+            oss << +arg;  // the 8-bit types would print as characters
         }
         else if constexpr (std::is_same_v<T, uint64_t> || std::is_same_v<T, uint32_t> ||
                            std::is_same_v<T, uint16_t> || std::is_same_v<T, uint8_t>) {
-            oss << arg;
+            oss << +arg;
         }
         else if constexpr (std::is_same_v<T, double>) {
             oss << arg;
