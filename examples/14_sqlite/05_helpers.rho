@@ -1,0 +1,27 @@
+// Shortcuts for the common cases: no column lists, no `query(...)[0]`.
+include sqlite
+
+fun show(int: db, str: name) -> void {
+    map: product = sqlite.one(db, "SELECT price FROM products WHERE name = ?", (name,))
+    // `one` gives an empty map when nothing matches
+    if mapping.size(product) == 0 {
+        println(name, "not found")
+    } else {
+        println(name, "costs", product["price"])
+    }
+}
+
+using sqlite.open(":memory:") as db {
+    sqlite.exec(db, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL)")
+
+    int: id = sqlite.insert(db, "products", {name: "keyboard", price: 25.5})
+    println("inserted with id", id)
+
+    // many rows at once, all or nothing
+    println("added:", sqlite.exec_many(db, "INSERT INTO products (name, price) VALUES (?, ?)", (("monitor", 180.0), ("mouse", 12.0))))
+
+    println("products:", sqlite.value(db, "SELECT count(*) FROM products"))
+
+    show(db, "mouse")
+    show(db, "webcam")
+}

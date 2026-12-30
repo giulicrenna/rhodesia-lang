@@ -37,6 +37,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "staging\src\build\{#MyAppExeName}"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "staging\src\build\rhodesia_sqlite.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "staging\src\libs\*"; DestDir: "{app}\libs"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "staging\src\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\src\README.md"; DestDir: "{app}"; Flags: ignoreversion

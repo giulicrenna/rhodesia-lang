@@ -24,6 +24,7 @@ File I/O, console I/O, and CSV helpers.
 | `io.readlines(handle)` | Read all lines into an array |
 | `io.read_file(path)` | Read whole file by path |
 | `io.read_csv(path)` | Read CSV → record-per-row |
+| `io.read_bytes(path)` | Read whole file → `arr` of `byte` |
 
 ## Writing
 
@@ -32,6 +33,10 @@ File I/O, console I/O, and CSV helpers.
 | `io.write(handle, data)` | Write a string |
 | `io.write_file(path, data)` | Write whole file |
 | `io.append_file(path, data)` | Append to file |
+| `io.write_bytes(path, data)` | Write an `arr` or `vec` of values from 0 to 255 (or a `str`) |
+
+Each `byte` of `io.read_bytes` is a full value in memory (about 24 bytes per byte
+of file), so prefer `io.read_file` for large text files.
 
 ## Position
 
@@ -47,6 +52,8 @@ File I/O, console I/O, and CSV helpers.
 | `io.exists(path)` | `true` if file exists |
 | `io.file_size(path)` | File size in bytes |
 | `io.remove(path)` | Delete file |
+
+Directories, paths, permissions and locks are in [`fs`](fs.md).
 
 ## CSV
 

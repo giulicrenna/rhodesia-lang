@@ -1,0 +1,11 @@
+0   0   arr[0]()
+256   256
+256
+3   arr[3](97, 195, 177)
+2   true   2
+arr[2](1, 2)
+rejected  1   1
+rejected  2   1
+rejected  3   1
+rejected  4   1
+arr[2](1, 2)

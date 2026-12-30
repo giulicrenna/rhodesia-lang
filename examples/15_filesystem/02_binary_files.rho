@@ -1,0 +1,36 @@
+// Binary files: build a small PPM image byte by byte and read it back.
+str: root = "rhodesia_demo_binary"
+if fs.exists(root) {
+    println(root, " already exists, remove it first")
+    os.exit(1)
+}
+fs.mkdir(root)
+str: image = fs.join(root, "gradient.ppm")
+
+int: width = 4
+int: height = 2
+str: header = string.format("P6\n{} {}\n255\n", width, height)
+io.write_bytes(image, header)
+
+// a red to blue gradient, three bytes per pixel
+arr: pixels = io.read_bytes(image)
+for row in range(height) {
+    for column in range(width) {
+        float64: level = column * 85
+        array.push(pixels, 255 - level)
+        array.push(pixels, 0)
+        array.push(pixels, level)
+    }
+}
+io.write_bytes(image, pixels)
+
+arr: data = io.read_bytes(image)
+println("size on disk:", io.file_size(image), "bytes")
+println("magic number:", data[0], " ", data[1])
+
+int: first = string.length(header)
+println("first pixel:", data[first], " ", data[first + 1], " ", data[first + 2])
+int: last = array.size(data) - 3
+println("last pixel:", data[last], " ", data[last + 1], " ", data[last + 2])
+
+fs.rmdir(root, recursive: true)

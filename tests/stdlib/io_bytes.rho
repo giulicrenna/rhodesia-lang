@@ -1,0 +1,43 @@
+str: root = "../../temp/bytes_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(root)
+str: path = fs.join(root, "data.bin")
+
+println(io.write_bytes(path, array.create(0)), " ", io.file_size(path), " ", io.read_bytes(path))
+
+// every value survives the round trip
+arr: all = array.create(0)
+for i in range(256) { array.push(all, i) }
+println(io.write_bytes(path, all), " ", io.file_size(path))
+arr: back = io.read_bytes(path)
+int: matches = 0
+for i in range(256) {
+    int: value = back[i]
+    if value == i { matches = matches + 1 }
+}
+println(matches)
+
+// a str is written as its UTF-8 bytes
+println(io.write_bytes(path, "añ"), " ", io.read_bytes(path))
+
+// bytes convert to int, compare and support bit operations
+int: second = back[1]
+println(second + 1, " ", back[255] == 255, " ", back[6] & 3)
+
+// writing replaces the content
+io.write_bytes(path, [1, 2])
+println(io.read_bytes(path))
+
+for bad in [1, 2, 3, 4] {
+    try {
+        if bad == 1 { io.write_bytes(path, [1.5]) }
+        if bad == 2 { io.write_bytes(path, [0 - 1]) }
+        if bad == 3 { io.write_bytes(path, 7) }
+        if bad == 4 { io.read_bytes(fs.join(root, "no")) }
+    } catch e {
+        println("rejected ", bad, " ", string.contains(e, "io."))
+    }
+}
+// rejected data did not touch the file
+println(io.read_bytes(path))
+fs.rmdir(root, recursive: true)

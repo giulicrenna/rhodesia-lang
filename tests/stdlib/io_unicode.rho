@@ -1,0 +1,35 @@
+// Every file function takes the same UTF-8 name to the same file.
+str: root = "../../temp/unicode_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(fs.join(root, "año/niño"))
+str: path = fs.join(root, "año/niño/café €.csv")
+
+io.write_file(path, "a,b\n1,2\n")
+io.append_file(path, "3,4\n")
+println(io.exists(path), " ", io.file_size(path))
+println(array.size(io.lines(path)), " ", array.size(io.read_csv(path)))
+using io.open(path, "r") as handle {
+    println(io.readline(handle))
+}
+println(array.size(io.read_bytes(path)))
+println(fs.listdir(fs.join(root, "año/niño")))
+println(fs.stat(path).type)
+
+fs.write_atomic(path, "atómico")
+println(io.read_file(path))
+
+fs.copy(path, fs.join(root, "copia ñ.csv"))
+fs.rename(fs.join(root, "copia ñ.csv"), fs.join(root, "renombrado ü.csv"))
+println(fs.glob(fs.join(root, "*.csv")))
+
+zip.create(fs.join(root, "paquete ñ.zip"), fs.join(root, "año"))
+println(zip.list(fs.join(root, "paquete ñ.zip")))
+zip.extract(fs.join(root, "paquete ñ.zip"), fs.join(root, "salida ó"))
+println(io.read_file(fs.join(root, "salida ó/año/niño/café €.csv")))
+
+zip.gzip(path, fs.join(root, "comprimido é.gz"))
+zip.gunzip(fs.join(root, "comprimido é.gz"), fs.join(root, "descomprimido é"))
+println(io.read_file(fs.join(root, "descomprimido é")))
+
+println(io.remove(path), " ", io.exists(path))
+println(fs.rmdir(root, recursive: true))

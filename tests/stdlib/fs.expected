@@ -1,0 +1,40 @@
+true false
+arr[3](.hidden.csv, a.csv, sub)
+arr[3](../../temp/fs_test/data/.hidden.csv, ../../temp/fs_test/data/a.csv, ../../temp/fs_test/data/sub/b.csv)
+arr[1](../../temp/fs_test/data/a.csv)
+arr[2](../../temp/fs_test/data/a.csv, ../../temp/fs_test/data/sub/b.csv)
+arr[1](../../temp/fs_test/data/sub/b.csv)
+arr[3](../../temp/fs_test/copy/.hidden.csv, ../../temp/fs_test/copy/a.csv, ../../temp/fs_test/copy/sub/b.csv)
+copy: exists
+copy: into itself
+false true
+rename: exists
+false
+rmdir: not empty
+true false
+false keep
+a/b/c.txt
+c.tar.gz b
+a/b a
+.csv true
+1
+a.csv .csv
+file 4 false true
+dir true false true
+true
+stat: missing
+chmod: bad mode
+5
+arr[5](0, 10, 13, 26, 255) 5
+arr[5](0, 10, 13, 26, 255)
+bytes: out of range
+arr[1](../../temp/fs_test/año.txt)
+true ok 1
+6 second
+1
+lock: busy
+true false
+lock: taken
+true
+8
+false

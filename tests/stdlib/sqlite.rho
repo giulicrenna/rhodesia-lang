@@ -1,0 +1,136 @@
+include sqlite
+
+fun attempt(function: body) -> void {
+    try {
+        body()
+        println("no error")
+    } catch e {
+        println(e)
+    }
+}
+
+int: db = sqlite.open(":memory:")
+println(sqlite.exec(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL)"))
+
+// parameters as tuple, arr and vec
+println(sqlite.exec(db, "INSERT INTO users (name, age, score) VALUES (?, ?, ?)", ("Ana", 31, 9.5)))
+println(sqlite.last_id(db))
+arr: row_values = array.empty()
+array.push(row_values, "Beto")
+array.push(row_values, 17)
+array.push(row_values, null)
+sqlite.exec(db, "INSERT INTO users (name, age, score) VALUES (?, ?, ?)", row_values)
+for row in sqlite.query(db, "SELECT name, age, score FROM users WHERE age > ?", [18]) {
+    println(row["name"], " ", row["age"], " ", row["score"])
+}
+println(sqlite.query(db, "SELECT score FROM users WHERE name = ?", ("Beto",))[0]["score"])
+println(sqlite.exec(db, "UPDATE users SET age = age + 1;  -- trailing comment"))
+println(sqlite.exec(db, "SELECT * FROM users"))
+println(sqlite.exec(db, "DELETE FROM users WHERE age > ?", [100]))
+
+// types, including a whole number and a fraction inside a vec
+for row in sqlite.query(db, "SELECT typeof(?) a, typeof(?) b", [2, 2.5]) {
+    println(row["a"], " ", row["b"])
+}
+for row in sqlite.query(db, "SELECT typeof(?) a, ? b, typeof(?) c, x'414243' d", (true, "año", null)) {
+    println(row["a"], " ", row["b"], " ", row["c"], " ", row["d"])
+}
+
+// transactions
+sqlite.exec(db, "BEGIN")
+sqlite.exec(db, "DELETE FROM users")
+sqlite.exec(db, "ROLLBACK")
+println(sqlite.query(db, "SELECT count(*) AS n FROM users")[0]["n"])
+
+attempt(lambda() -> sqlite.query(db, "SELEC 1"))
+attempt(lambda() -> sqlite.query(db, "SELECT ?"))
+attempt(lambda() -> sqlite.query(db, "SELECT 1", [1]))
+attempt(lambda() -> sqlite.exec(db, "DELETE FROM users; DELETE FROM users"))
+attempt(lambda() -> sqlite.query(db, "SELECT 1 AS a, 2 AS a"))
+attempt(lambda() -> sqlite.query(db, "SELECT ?", "Ana"))
+attempt(lambda() -> sqlite.query(db, "SELECT \"missing\""))
+attempt(lambda() -> sqlite.exec(db, "-- nothing"))
+attempt(lambda() -> sqlite.open(""))
+attempt(lambda() -> sqlite.open("missing_folder/x.db"))
+sqlite.close(db)
+attempt(lambda() -> sqlite.query(db, "SELECT 1"))
+
+// `using` closes the connection, and the data stays in the file
+int: seen = 0
+using sqlite.open("sqlite_test.tmp") as file {
+    seen = file
+    sqlite.exec(file, "DROP TABLE IF EXISTS t")
+    sqlite.exec(file, "CREATE TABLE t (v INTEGER)")
+    sqlite.exec(file, "INSERT INTO t VALUES (?)", [42])
+}
+attempt(lambda() -> sqlite.query(seen, "SELECT v FROM t"))
+using sqlite.open("sqlite_test.tmp") as reopened {
+    println(sqlite.query(reopened, "SELECT v FROM t")[0]["v"])
+}
+io.remove("sqlite_test.tmp")
+
+// high level helpers
+int: hi = sqlite.open(":memory:")
+sqlite.exec(hi, "CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER)")
+
+fun count() -> int {
+    return sqlite.value(hi, "SELECT count(*) FROM p")
+}
+
+// insert from a record or a map
+println(sqlite.insert(hi, "p", {name: "Ana", age: 31}))
+map: beto = mapping.create()
+mapping.set(beto, "name", "Beto")
+mapping.set(beto, "age", null)
+println(sqlite.insert(hi, "p", beto))
+attempt(lambda() -> sqlite.insert(hi, "p", {nope: 1}))
+attempt(lambda() -> sqlite.insert(hi, "p (name) VALUES ('x') --", {name: "y"}))
+attempt(lambda() -> sqlite.insert(hi, "p", mapping.create()))
+attempt(lambda() -> sqlite.insert(hi, "p", [1]))
+
+// one and value, with and without rows
+println(sqlite.one(hi, "SELECT name, age FROM p WHERE id = ?", [1])["name"])
+println(mapping.size(sqlite.one(hi, "SELECT name FROM p WHERE id = ?", [99])))
+println(sqlite.value(hi, "SELECT age FROM p WHERE name = ?", ("Ana",)))
+println(sqlite.value(hi, "SELECT sum(age) FROM p WHERE id > ?", [99]))
+attempt(lambda() -> sqlite.value(hi, "SELECT age FROM p WHERE id = ?", [99]))
+
+// exec_many is all or nothing
+str: add = "INSERT INTO p (name, age) VALUES (?, ?)"
+println(sqlite.exec_many(hi, add, (("Caro", 20), ("Dani", 40))))
+arr: more = array.empty()
+array.push(more, ("Eli", 50))
+println(sqlite.exec_many(hi, add, more))
+println(sqlite.exec_many(hi, add, array.empty()))
+attempt(lambda() -> sqlite.exec_many(hi, add, (("Fede", 1), ("Ana", 2))))
+attempt(lambda() -> sqlite.exec_many(hi, add, (("Gabi", 1), ("Hugo",))))
+attempt(lambda() -> sqlite.exec_many(hi, add, "Ana"))
+println(count())
+
+// transaction: commit and return value
+int: new_id = sqlite.transaction(hi, lambda() {
+    return sqlite.insert(hi, "p", {name: "Ivan", age: 60})
+})
+println(new_id, count())
+
+// rollback when the function throws
+fun boom() -> void {
+    sqlite.exec(hi, "DELETE FROM p")
+    throw "boom"
+}
+attempt(lambda() -> sqlite.transaction(hi, boom))
+println(count())
+
+// a failed inner transaction leaves the outer one usable
+sqlite.transaction(hi, lambda() {
+    sqlite.insert(hi, "p", {name: "Juan", age: 1})
+    attempt(lambda() -> sqlite.transaction(hi, boom))
+})
+println(count())
+
+attempt(lambda() -> sqlite.transaction(hi, lambda() -> sqlite.exec(hi, "COMMIT")))
+attempt(lambda() -> sqlite.transaction(hi, 1))
+
+// closing the connection inside the function is an error, not a crash
+attempt(lambda() -> sqlite.transaction(hi, lambda() -> sqlite.close(hi)))
+attempt(lambda() -> count())

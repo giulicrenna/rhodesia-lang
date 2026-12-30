@@ -1,0 +1,15 @@
+6
+arr[6](src/, src/big.csv, src/nested/, src/nested/año.txt, src/nested/blob.bin, src/nested/empty/)
+true
+3
+true
+hola arr[4](0, 255, 0, 255)
+true
+extract: exists
+3
+7
+true
+true
+gunzip: corrupt
+false
+list: not a zip

@@ -442,7 +442,8 @@ private:
 /** Closes what a `using` block holds; values that are not open handles are ignored. */
 inline void closeResource(const RhoValue& resource) {
     const auto* handle = std::get_if<int64_t>(&resource);
-    if (handle && !SocketManager::instance().closeSocket(*handle))
+    if (handle && !SocketManager::instance().closeSocket(*handle) && !sqlite::close(*handle)
+        && !fsys::unlock(*handle))
         FileHandleManager::instance().closeFile(*handle);
 }
 

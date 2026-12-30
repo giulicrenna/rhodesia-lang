@@ -1,0 +1,34 @@
+// SQLite: create a table, insert, query and update. The database lives in memory;
+// use a file name such as "shop.db" to keep it.
+include sqlite
+
+using sqlite.open(":memory:") as db {
+    sqlite.exec(db, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL, stock INTEGER)")
+
+    // `?` marks take the values of the tuple, in order
+    str: insert = "INSERT INTO products (name, price, stock) VALUES (?, ?, ?)"
+    sqlite.exec(db, insert, ("keyboard", 25.5, 10))
+    sqlite.exec(db, insert, ("monitor", 180.0, 3))
+    sqlite.exec(db, insert, ("mouse", 12.0, 0))
+    println("last id:", sqlite.last_id(db))
+
+    // every row is a map from column name to value
+    println("under 100:")
+    for row in sqlite.query(db, "SELECT name, price FROM products WHERE price < ? ORDER BY price", [100]) {
+        println(" ", row["name"], row["price"])
+    }
+
+    int: changed = sqlite.exec(db, "UPDATE products SET stock = stock + ? WHERE stock = 0", [5])
+    println("restocked:", changed)
+
+    for row in sqlite.query(db, "SELECT sum(price * stock) AS total FROM products") {
+        println("stock value:", row["total"])
+    }
+
+    // errors can be caught
+    try {
+        sqlite.query(db, "SELECT * FROM customers")
+    } catch e {
+        println(e)
+    }
+}

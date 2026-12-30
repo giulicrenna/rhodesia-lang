@@ -1,0 +1,11 @@
+println(fs.is_symlink("tree/junction"))
+println(fs.walk("tree"))
+println(fs.glob("tree/**/*"))
+println(zip.create("tree.zip", "tree"))
+println(zip.list("tree.zip"))
+try {
+    fs.copy("tree", "copy")
+} catch e {
+    println("copy refused: ", string.contains(e, "directory link"))
+}
+println(fs.rmdir("tree", recursive: true))

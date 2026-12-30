@@ -48,6 +48,18 @@ using net.socket("example.com", 80) as sock {
 }
 ```
 
+## SQLite databases
+
+```rhodesia
+include sqlite
+
+using sqlite.open("app.db") as db {
+    sqlite.exec(db, "CREATE TABLE IF NOT EXISTS notes (body TEXT)")
+}
+```
+
+See the [`sqlite` module](../standard-library/sqlite.md).
+
 ## How It Works
 
 The block:
@@ -56,7 +68,8 @@ The block:
 2. Runs the body.
 3. Closes the handle that step 1 produced: a file as `io.close` would, a socket
    (`net.socket`, `net.listen`, `net.accept`, `net.udp_socket`) as `net.close`
-   would. Reassigning `<name>` in the body does not change what gets closed.
+   would, a database as `sqlite.close` would. Reassigning `<name>` in the body
+   does not change what gets closed.
 4. Re-raises any in-flight exception **after** the close.
 
 ## When to Use

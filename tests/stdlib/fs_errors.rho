@@ -1,0 +1,65 @@
+// Every failure is a catchable error and leaves nothing behind.
+str: root = "../../temp/fs_errors_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(fs.join(root, "dir"))
+str: file = fs.join(root, "file.txt")
+io.write_file(file, "data")
+
+fun report(str: label, str: message, str: fragment) -> void {
+    println(label, ": ", string.contains(message, fragment))
+}
+
+try { fs.mkdir(file) } catch e { report("mkdir over a file", e, "fs.mkdir") }
+try { fs.listdir(file) } catch e { report("listdir of a file", e, "cannot list") }
+try { fs.walk(fs.join(root, "no")) } catch e { report("walk of nothing", e, "cannot list") }
+try { fs.rmdir(file) } catch e { report("rmdir of a file", e, "not a directory") }
+try { fs.rename(fs.join(root, "no"), file) } catch e { report("rename nothing", e, "does not exist") }
+try { fs.copy(fs.join(root, "no"), file) } catch e { report("copy nothing", e, "does not exist") }
+try { fs.copy(file, file, overwrite: true) } catch e { report("copy onto itself", e, "cannot copy") }
+try {
+    fs.copy(fs.join(root, "dir"), fs.join(root, "dir/again"))
+} catch e {
+    report("copy into itself", e, "into itself")
+}
+try {
+    fs.copy(file, fs.join(root, "no/such/dir"))
+} catch e {
+    report("copy to nowhere", e, "cannot copy")
+}
+try {
+    fs.write_atomic(fs.join(root, "no/such/file"), "x")
+} catch e {
+    report("atomic to nowhere", e, "cannot write")
+}
+try {
+    fs.write_atomic(fs.join(root, "dir"), "x")
+} catch e {
+    report("atomic over a directory", e, "cannot write")
+}
+try { fs.chmod(fs.join(root, "no"), "644") } catch e { report("chmod nothing", e, "cannot change") }
+try { fs.lock(file, timeout: 0 - 1) } catch e { report("negative timeout", e, "negative") }
+try { fs.lock(fs.join(root, "dir")) } catch e { report("lock a directory", e, "cannot open") }
+try { fs.rmdir(file, "yes") } catch e { report("flag of the wrong type", e, "bool") }
+try { fs.exists("") } catch e { report("empty path", e, "empty") }
+try { fs.exists() } catch e { report("missing argument", e, "number of arguments") }
+try { fs.copy(file, fs.join(root, "c"), force: true) } catch e { report("unknown keyword", e, "force") }
+
+// nothing was created or lost along the way, temporary files included
+println(fs.listdir(root), " ", io.read_file(file))
+println(fs.listdir(fs.join(root, "dir")))
+
+// renaming something onto itself and a change of case are allowed
+println(fs.rename(file, file), " ", io.read_file(file))
+println(fs.rename(file, fs.join(root, "FILE.txt")), " ", fs.listdir(root))
+
+// copying a directory over another one merges them
+fs.mkdir(fs.join(root, "left"))
+fs.mkdir(fs.join(root, "right"))
+io.write_file(fs.join(root, "left/shared"), "new")
+io.write_file(fs.join(root, "right/shared"), "old")
+io.write_file(fs.join(root, "right/own"), "kept")
+fs.copy(fs.join(root, "left"), fs.join(root, "right"), overwrite: true)
+println(fs.listdir(fs.join(root, "right")), " ", io.read_file(fs.join(root, "right/shared")))
+
+println(fs.stat(root).type, " ", fs.stat(root).size)
+fs.rmdir(root, recursive: true)

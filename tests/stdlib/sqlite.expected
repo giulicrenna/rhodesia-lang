@@ -1,0 +1,51 @@
+0
+1
+1
+Ana   31   9.5
+null
+2
+0
+0
+integer   real
+integer   año   null   ABC
+2
+[line 45, col 27] Runtime error: sqlite.query: near "SELEC": syntax error
+[line 46, col 27] Runtime error: sqlite.query(): sql takes 1 parameter(s), got 0
+[line 47, col 27] Runtime error: sqlite.query(): sql takes 0 parameter(s), got 1
+[line 48, col 27] Runtime error: sqlite.exec(): only one statement per call
+[line 49, col 27] Runtime error: sqlite.query(): two columns are named 'a'; rename one with AS
+[line 50, col 27] Runtime error: sqlite.query(): parameters must be a tuple, an arr or a vec
+[line 51, col 27] Runtime error: sqlite.query: no such column: "missing" - should this be a string literal in single-quotes?
+[line 52, col 27] Runtime error: sqlite.exec(): sql has no statement
+[line 53, col 27] Runtime error: sqlite.open(): path must not be empty
+[line 54, col 27] Runtime error: sqlite.open: unable to open database file
+[line 56, col 27] Runtime error: sqlite.query: invalid database handle
+[line 66, col 27] Runtime error: sqlite.query: invalid database handle
+42
+1
+2
+[line 86, col 27] Runtime error: sqlite.insert: table p has no column named nope
+[line 87, col 27] Runtime error: sqlite.insert: no such table: p (name) VALUES ('x') --
+[line 88, col 27] Runtime error: sqlite.insert(): values must not be empty
+[line 89, col 27] Runtime error: sqlite.insert(): values must be a record or a map
+Ana
+0
+31
+null
+[line 96, col 27] Runtime error: sqlite.value: no rows
+2
+1
+0
+[line 105, col 27] Runtime error: sqlite.exec_many: UNIQUE constraint failed: p.name
+[line 106, col 27] Runtime error: sqlite.exec_many(): sql takes 2 parameter(s), got 1
+[line 107, col 27] Runtime error: sqlite.exec_many(): rows must be an arr or a tuple
+5
+6 6
+boom
+6
+boom
+7
+[line 131, col 27] Runtime error: sqlite.transaction: no such savepoint: rhodesia
+[line 132, col 27] Runtime error: sqlite.transaction(): second argument must be a function
+[line 135, col 27] Runtime error: sqlite.transaction: invalid database handle
+[line 77, col 18] Runtime error: sqlite.value: invalid database handle

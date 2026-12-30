@@ -991,6 +991,11 @@ public:
             chunk().emit(Opcode::NOP);
             return;
         }
+        if (node.moduleName == "sqlite") {
+            sqlite::include(node.symbols, node.location);
+            chunk().emit(Opcode::NOP);
+            return;
+        }
         if (!loader_)
             throw CompilerError("include '" + node.moduleName + "' needs a module loader");
         if (!isGlobalScope())

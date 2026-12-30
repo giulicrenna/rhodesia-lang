@@ -177,6 +177,31 @@ Librería matemática completa con módulos organizados:
 
 ---
 
+### 14_sqlite - Base de Datos SQLite
+Persistencia con el módulo `sqlite` (se activa con `include sqlite`).
+
+| Archivo | Descripción | Contenido |
+|---------|-------------|-----------|
+| [01_basics.rho](14_sqlite/01_basics.rho) | Primeros pasos | Crear, insertar, consultar, actualizar, errores |
+| [02_persistence.rho](14_sqlite/02_persistence.rho) | Base en archivo | Reabrir la base, `using` |
+| [03_transactions.rho](14_sqlite/03_transactions.rho) | Transacciones | `BEGIN`, `COMMIT`, `ROLLBACK`, restricciones |
+| [04_relations.rho](14_sqlite/04_relations.rho) | Tablas relacionadas | Claves foráneas, `JOIN`, agregados, `null` |
+| [05_helpers.rho](14_sqlite/05_helpers.rho) | Funciones de alto nivel | `insert`, `exec_many`, `one`, `value` |
+
+---
+
+### 15_filesystem - Archivos y Directorios
+Módulos `fs` y `zip`, y lectura y escritura binaria. Cada ejemplo trabaja en una carpeta propia que borra al terminar.
+
+| Archivo | Descripción | Contenido |
+|---------|-------------|-----------|
+| [01_directories.rho](15_filesystem/01_directories.rho) | Organizar archivos | `mkdir`, `walk`, `glob`, `copy`, `rename`, `stat` |
+| [02_binary_files.rho](15_filesystem/02_binary_files.rho) | Archivos binarios | Crear una imagen PPM byte a byte |
+| [03_backup.rho](15_filesystem/03_backup.rho) | Copias de seguridad | `zip.create`, `extract`, `gzip` |
+| [04_atomic_and_locks.rho](15_filesystem/04_atomic_and_locks.rho) | Varias tareas, un archivo | `fs.lock`, `fs.write_atomic`, `thread` |
+
+---
+
 ## 🚀 Cómo Ejecutar los Ejemplos
 
 ### Ejecutar un archivo individual

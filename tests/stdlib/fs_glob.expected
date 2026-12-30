@@ -1,0 +1,18 @@
+*.txt -> año.txt file1.txt file2.txt file3.txt
+file?.txt -> file1.txt file2.txt file3.txt
+file* -> file1.txt file2.txt file3.txt
+a?o.txt -> año.txt
+* -> a año.txt file1.txt file2.txt file3.txt
+** -> a a/b a/b/c a/b/c/z.CSV a/b/y.csv a/x.csv año.txt file1.txt file2.txt file3.txt
+**/*.csv -> a/b/y.csv a/x.csv
+**/*.CSV -> a/b/c/z.CSV
+a/**/c -> a/b/c
+*/*/*.csv -> a/b/y.csv
+a/b/c/z.CSV -> a/b/c/z.CSV
+.* -> .env .git
+.git/* -> .git/config
+missing/* ->
+file1.txt/* ->
+*.nothing ->
+9
+arr[2](b, x.csv)

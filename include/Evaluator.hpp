@@ -889,6 +889,11 @@ public:
             importBuiltinModule("datetime", node.symbols, node.location);
             return;
         }
+        if (node.moduleName == "sqlite") {
+            sqlite::include(node.symbols, node.location);
+            return;
+        }
+
         // Load the module
         ProgramNode* moduleAst = moduleLoader_->loadModule(node.moduleName, node.location);
 

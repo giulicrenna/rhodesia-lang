@@ -1,0 +1,55 @@
+str: root = "../../temp/zip_errors_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(fs.join(root, "one/data"))
+fs.mkdir(fs.join(root, "two/data"))
+fs.mkdir(fs.join(root, "hollow"))
+io.write_file(fs.join(root, "one/data/f.txt"), "one")
+io.write_file(fs.join(root, "empty.txt"), "")
+str: archive = fs.join(root, "a.zip")
+
+fun report(str: label, str: message, str: fragment) -> void {
+    println(label, ": ", string.contains(message, fragment))
+}
+
+try {
+    zip.create(archive, fs.join(root, "no"))
+} catch e {
+    report("missing input", e, "does not exist")
+}
+arr: same = array.create(0)
+array.push(same, fs.join(root, "one/data"))
+array.push(same, fs.join(root, "two/data"))
+try { zip.create(archive, same) } catch e { report("repeated name", e, "two inputs") }
+// a failed create leaves neither the archive nor a temporary file
+println(fs.listdir(root))
+
+// an empty directory, an empty file and no input at all
+println(zip.create(archive, fs.join(root, "hollow")), " ", zip.list(archive))
+println(zip.create(archive, fs.join(root, "empty.txt")), " ", zip.list(archive))
+println(zip.create(archive, array.create(0)), " ", zip.list(archive))
+
+zip.gzip(fs.join(root, "empty.txt"), fs.join(root, "empty.gz"))
+zip.gunzip(fs.join(root, "empty.gz"), fs.join(root, "empty.out"))
+println(io.file_size(fs.join(root, "empty.out")))
+
+// extract creates the directory it is given, however deep
+zip.create(archive, fs.join(root, "one/data"))
+println(array.size(zip.extract(archive, fs.join(root, "deep/er/still"))))
+
+// a file where a directory has to go
+fs.mkdir(fs.join(root, "blocked"))
+io.write_file(fs.join(root, "blocked/data"), "in the way")
+try {
+    zip.extract(archive, fs.join(root, "blocked"), overwrite: true)
+} catch e {
+    report("file in the way", e, "zip.extract")
+}
+println(io.read_file(fs.join(root, "blocked/data")))
+
+try { zip.list(fs.join(root, "no.zip")) } catch e { report("no archive", e, "cannot open") }
+try { zip.list(fs.join(root, "empty.txt")) } catch e { report("empty archive", e, "not a zip") }
+try { zip.extract(archive, "") } catch e { report("empty directory name", e, "empty") }
+try { zip.gzip(fs.join(root, "no"), fs.join(root, "no.gz")) } catch e { report("gzip nothing", e, "cannot open") }
+println(fs.exists(fs.join(root, "no.gz")))
+
+fs.rmdir(root, recursive: true)

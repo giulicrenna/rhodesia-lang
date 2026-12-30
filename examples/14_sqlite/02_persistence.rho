@@ -1,0 +1,21 @@
+// Data in a file survives closing the connection.
+include sqlite
+
+str: path = "notes.db"
+
+// `using` closes the connection at the end of the block
+using sqlite.open(path) as db {
+    sqlite.exec(db, "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)")
+    // one value: note the trailing comma, `("x")` is not a tuple
+    sqlite.exec(db, "INSERT INTO notes (body) VALUES (?)", ("buy coffee",))
+    sqlite.exec(db, "INSERT INTO notes (body) VALUES (?)", ("call the bank",))
+}
+
+using sqlite.open(path) as reopened {
+    for row in sqlite.query(reopened, "SELECT id, body FROM notes ORDER BY id") {
+        println(row["id"], row["body"])
+    }
+}
+
+// remove this line to keep the file and watch it grow on every run
+io.remove(path)

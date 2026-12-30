@@ -1,0 +1,27 @@
+// Several tasks update one file. The lock makes each read and write a unit, and
+// the atomic write means readers never see half a file.
+str: root = "rhodesia_demo_locks"
+if fs.exists(root) {
+    println(root, " already exists, remove it first")
+    os.exit(1)
+}
+fs.mkdir(root)
+str: counter = fs.join(root, "counter.txt")
+str: lockfile = fs.join(root, "counter.lock")
+fs.write_atomic(counter, "0")
+
+fun add_one() -> void {
+    using fs.lock(lockfile, timeout: 10) as held {
+        int: value = string.to_int(io.read_file(counter))
+        datetime.sleep(0.05)  // other tasks run here, and wait for the lock
+        fs.write_atomic(counter, string.from(value + 1))
+    }
+}
+
+for worker in range(5) {
+    thread.spawn(add_one)
+}
+thread.join()
+println("counter:", io.read_file(counter), "(without the lock it would be 1)")
+
+fs.rmdir(root, recursive: true)

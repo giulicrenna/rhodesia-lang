@@ -1,0 +1,46 @@
+// A lock is exclusive between the tasks of one script too, and waiting for it
+// lets the holder run.
+str: root = "../../temp/lock_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(root)
+str: lockfile = fs.join(root, "app.lock")
+arr: log = array.create(0)
+
+fun holder() -> void {
+    using fs.lock("../../temp/lock_test/app.lock") as held {
+        array.push(log, "holder in")
+        datetime.sleep(0.3)
+        array.push(log, "holder out")
+    }
+}
+
+thread.spawn(holder)
+while array.size(log) == 0 { datetime.sleep(0.01) }
+
+try {
+    fs.lock(lockfile, timeout: 0.05)
+} catch e {
+    println("timed out: ", string.contains(e, "timed out"))
+}
+
+using fs.lock(lockfile) as mine {
+    array.push(log, "main in")
+}
+thread.join()
+for line in log { println(line) }
+
+// the file stays, and its content can be read while it is locked
+fs.write_atomic(lockfile, "owner")
+using fs.lock(lockfile) as held {
+    println(io.read_file(lockfile))
+}
+
+// released when the block is left by an error
+try {
+    using fs.lock(lockfile) as held {
+        throw "boom"
+    }
+} catch e {
+    println("relocked: ", fs.unlock(fs.lock(lockfile, timeout: 0)))
+}
+fs.rmdir(root, recursive: true)

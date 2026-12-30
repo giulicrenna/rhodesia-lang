@@ -1,0 +1,36 @@
+str: root = "../../temp/zip_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(fs.join(root, "src/nested/empty"))
+str: big = string.repeat("rhodesia,1,2,3\n", 20000)
+io.write_file(fs.join(root, "src/big.csv"), big)
+io.write_file(fs.join(root, "src/nested/año.txt"), "hola")
+io.write_bytes(fs.join(root, "src/nested/blob.bin"), [0, 255, 0, 255])
+
+str: archive = fs.join(root, "out.zip")
+arr: inputs = array.create(0)
+array.push(inputs, fs.join(root, "src"))
+println(zip.create(archive, inputs))
+println(zip.list(archive))
+println(io.file_size(archive) < 5000)
+
+str: dest = fs.join(root, "dest")
+println(array.size(zip.extract(archive, dest)))
+println(io.read_file(fs.join(dest, "src/big.csv")) == big)
+println(io.read_file(fs.join(dest, "src/nested/año.txt")), io.read_bytes(fs.join(dest, "src/nested/blob.bin")))
+println(fs.is_dir(fs.join(dest, "src/nested/empty")))
+try { zip.extract(archive, dest) } catch e { println("extract: exists") }
+println(array.size(zip.extract(archive, dest, overwrite: true)))
+
+// an archive inside the directory it packs leaves itself out
+println(zip.create(fs.join(root, "dest/self.zip"), dest))
+
+str: packed = fs.join(root, "big.csv.gz")
+zip.gzip(fs.join(root, "src/big.csv"), packed)
+println(io.file_size(packed) < 2000)
+zip.gunzip(packed, fs.join(root, "big.out"))
+println(io.read_file(fs.join(root, "big.out")) == big)
+try { zip.gunzip(fs.join(root, "src/big.csv"), fs.join(root, "bad.out")) } catch e { println("gunzip: corrupt") }
+println(fs.exists(fs.join(root, "bad.out")))
+try { zip.list(fs.join(root, "src/big.csv")) } catch e { println("list: not a zip") }
+
+fs.rmdir(root, recursive: true)

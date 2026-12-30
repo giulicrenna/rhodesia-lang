@@ -1045,6 +1045,8 @@ const moduleDescriptors = {
 
     io: {
         functions: [
+            { label: 'read_bytes', detail: 'io.read_bytes(path: str) -> arr', documentation: 'Read a whole file as an arr of byte.' },
+            { label: 'write_bytes', detail: 'io.write_bytes(path: str, data) -> int', documentation: 'Write an arr or vec of values from 0 to 255.' },
             { label: 'input',    detail: 'io.input(prompt: string) -> string',                       documentation: 'Read a line from stdin after displaying `prompt`. Returns the line without the trailing newline.' },
             { label: 'open',     detail: 'io.open(filename: string, mode: string) -> handle',        documentation: 'Open a file and return a file handle. Mode: "r" (read), "w" (write), "a" (append), "rw" (read/write).' },
             { label: 'read',     detail: 'io.read(handle) -> string',                                documentation: 'Read the entire content of an open file as a string.' },
@@ -1117,6 +1119,55 @@ const moduleDescriptors = {
             { label: 'parse',     detail: 'json.parse(text: str)',            documentation: 'Parse JSON: object -> map, array -> arr, null -> null.' },
             { label: 'stringify', detail: 'json.stringify(value) -> str',     documentation: 'Serialize a value to JSON with sorted keys.' },
             { label: 'type_of',   detail: 'json.type_of(value) -> str',       documentation: 'One of object, array, string, int, float, bool, null, function.' }
+        ]
+    },
+    fs: {
+        functions: [
+            { label: 'exists', detail: 'fs.exists(path: str) -> bool', documentation: 'True for files, directories and links.' },
+            { label: 'is_file', detail: 'fs.is_file(path: str) -> bool', documentation: 'True for a regular file.' },
+            { label: 'is_dir', detail: 'fs.is_dir(path: str) -> bool', documentation: 'True for a directory.' },
+            { label: 'is_symlink', detail: 'fs.is_symlink(path: str) -> bool', documentation: 'True for symbolic links and junctions.' },
+            { label: 'stat', detail: 'fs.stat(path: str) -> record', documentation: 'type, size, modified, permissions and is_symlink.' },
+            { label: 'chmod', detail: 'fs.chmod(path: str, mode: str) -> bool', documentation: 'Set permissions from an octal string.' },
+            { label: 'symlink', detail: 'fs.symlink(target: str, link: str) -> bool', documentation: 'Create a symbolic link.' },
+            { label: 'mkdir', detail: 'fs.mkdir(path: str) -> bool', documentation: 'Create a directory and its parents.' },
+            { label: 'listdir', detail: 'fs.listdir([path: str]) -> arr', documentation: 'Names in a directory, sorted.' },
+            { label: 'walk', detail: 'fs.walk([path: str]) -> arr', documentation: 'Every file under a directory.' },
+            { label: 'glob', detail: 'fs.glob(pattern: str) -> arr', documentation: 'Paths matching *, ? and **.' },
+            { label: 'rmdir', detail: 'fs.rmdir(path: str [, recursive: bool]) -> bool', documentation: 'Remove a directory without following links.' },
+            { label: 'rename', detail: 'fs.rename(source: str, destination: str [, overwrite: bool]) -> bool', documentation: 'Move or rename.' },
+            { label: 'copy', detail: 'fs.copy(source: str, destination: str [, overwrite: bool]) -> bool', documentation: 'Copy a file or directory.' },
+            { label: 'join', detail: 'fs.join(part: str, ...) -> str', documentation: 'Join path parts.' },
+            { label: 'basename', detail: 'fs.basename(path: str) -> str', documentation: 'Last part of a path.' },
+            { label: 'dirname', detail: 'fs.dirname(path: str) -> str', documentation: 'Path without its last part.' },
+            { label: 'ext', detail: 'fs.ext(path: str) -> str', documentation: 'Extension, with the dot.' },
+            { label: 'abs', detail: 'fs.abs(path: str) -> str', documentation: 'Absolute, normalized path.' },
+            { label: 'write_atomic', detail: 'fs.write_atomic(path: str, data) -> int', documentation: 'Replace a file in one step.' },
+            { label: 'lock', detail: 'fs.lock(path: str [, timeout]) -> int', documentation: 'Exclusive file lock; `using` releases it.' },
+            { label: 'unlock', detail: 'fs.unlock(handle: int) -> bool', documentation: 'Release a lock.' },
+        ]
+    },
+    zip: {
+        functions: [
+            { label: 'create', detail: 'zip.create(archive: str, inputs) -> int', documentation: 'Pack a path or an arr of paths.' },
+            { label: 'list', detail: 'zip.list(archive: str) -> arr', documentation: 'Names of the entries.' },
+            { label: 'extract', detail: 'zip.extract(archive: str, directory: str [, overwrite: bool]) -> arr', documentation: 'Unpack an archive.' },
+            { label: 'gzip', detail: 'zip.gzip(source: str, destination: str) -> bool', documentation: 'Compress one file.' },
+            { label: 'gunzip', detail: 'zip.gunzip(source: str, destination: str) -> bool', documentation: 'Decompress one file.' },
+        ]
+    },
+    sqlite: {
+        functions: [
+            { label: 'open',    detail: 'sqlite.open(path: str) -> int',                  documentation: 'Open or create a database. Needs `include sqlite`. ":memory:" keeps it in memory.' },
+            { label: 'exec',    detail: 'sqlite.exec(db, sql: str [, params]) -> int',    documentation: 'Run one statement and return the number of rows changed. params: tuple, arr or vec.' },
+            { label: 'query',   detail: 'sqlite.query(db, sql: str [, params]) -> arr',   documentation: 'Rows as maps from column name to value.' },
+            { label: 'one',     detail: 'sqlite.one(db, sql: str [, params]) -> map',     documentation: 'The first row, or an empty map.' },
+            { label: 'value',   detail: 'sqlite.value(db, sql: str [, params])',          documentation: 'The first column of the first row; an error if there is none.' },
+            { label: 'insert',  detail: 'sqlite.insert(db, table: str, values) -> int',   documentation: 'Insert a record or map as one row and return its rowid.' },
+            { label: 'exec_many', detail: 'sqlite.exec_many(db, sql: str, rows) -> int',  documentation: 'Run a statement once per parameter set, all or nothing.' },
+            { label: 'transaction', detail: 'sqlite.transaction(db, fn)',                 documentation: 'Call fn() and keep its writes only if it does not throw.' },
+            { label: 'last_id', detail: 'sqlite.last_id(db) -> int',                      documentation: 'Rowid of the last inserted row.' },
+            { label: 'close',   detail: 'sqlite.close(db)',                               documentation: 'Close the database; `using` does it for you.' }
         ]
     }
 };

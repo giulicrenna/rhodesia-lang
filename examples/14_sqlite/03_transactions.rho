@@ -1,0 +1,28 @@
+// A transaction applies every statement or none of them.
+include sqlite
+
+fun transfer(int: db, str: sender, str: receiver, int: amount) -> void {
+    try {
+        // commits when the function returns, rolls back when it throws
+        sqlite.transaction(db, lambda() {
+            sqlite.exec(db, "UPDATE accounts SET balance = balance + ? WHERE owner = ?", (amount, receiver))
+            // the CHECK constraint rejects a negative balance
+            sqlite.exec(db, "UPDATE accounts SET balance = balance - ? WHERE owner = ?", (amount, sender))
+        })
+        println(sender, "sent", amount, "to", receiver)
+    } catch e {
+        println("transfer of", amount, "rejected:", e)
+    }
+}
+
+using sqlite.open(":memory:") as db {
+    sqlite.exec(db, "CREATE TABLE accounts (owner TEXT PRIMARY KEY, balance INTEGER CHECK (balance >= 0))")
+    sqlite.exec_many(db, "INSERT INTO accounts VALUES (?, ?)", (("Ana", 100), ("Beto", 50)))
+
+    transfer(db, "Ana", "Beto", 30)
+    transfer(db, "Beto", "Ana", 500)
+
+    for row in sqlite.query(db, "SELECT owner, balance FROM accounts ORDER BY owner") {
+        println(row["owner"], row["balance"])
+    }
+}

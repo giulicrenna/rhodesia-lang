@@ -1,0 +1,16 @@
+arr[3](stored.txt, dir/deflated.txt, empty.txt)
+3
+stored
+1000
+0
+parent_name: 1 false
+nested_parent_name: 1 false
+backslash_name: 1 false
+absolute_name: 1 false
+arr[0]()
+bad_crc: 1 arr[0]()
+encrypted: 1 arr[0]()
+unsupported: 1 arr[0]()
+oversized: 1 arr[0]()
+one two
+cut short: 1 false

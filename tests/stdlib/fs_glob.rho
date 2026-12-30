@@ -1,0 +1,45 @@
+str: root = "../../temp/glob_test"
+fs.rmdir(root, recursive: true)
+fs.mkdir(fs.join(root, "a/b/c"))
+fs.mkdir(fs.join(root, ".git"))
+for name in [1, 2, 3] {
+    io.write_file(fs.join(root, string.format("file{}.txt", name)), "")
+}
+io.write_file(fs.join(root, "a/x.csv"), "")
+io.write_file(fs.join(root, "a/b/y.csv"), "")
+io.write_file(fs.join(root, "a/b/c/z.CSV"), "")
+io.write_file(fs.join(root, ".env"), "")
+io.write_file(fs.join(root, ".git/config"), "")
+io.write_file(fs.join(root, "año.txt"), "")
+
+fun show(str: pattern) -> void {
+    arr: found = fs.glob(fs.join("../../temp/glob_test", pattern))
+    str: line = string.concat(pattern, " ->")
+    for path in found {
+        line = string.concat(line, " ", string.replace(path, "../../temp/glob_test/", ""))
+    }
+    println(line)
+}
+
+show("*.txt")
+show("file?.txt")
+show("file*")
+show("a?o.txt")
+show("*")
+show("**")
+show("**/*.csv")
+show("**/*.CSV")
+show("a/**/c")
+show("*/*/*.csv")
+show("a/b/c/z.CSV")
+show(".*")
+show(".git/*")
+show("missing/*")
+show("file1.txt/*")
+show("*.nothing")
+
+// walk lists hidden files too
+println(array.size(fs.walk(root)))
+println(fs.listdir(fs.join(root, "a")))
+
+fs.rmdir(root, recursive: true)

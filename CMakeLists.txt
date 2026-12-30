@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Rhodesia VERSION 0.1.2 LANGUAGES CXX)
+project(Rhodesia VERSION 0.1.2 LANGUAGES CXX C)
 
 # ============================================================================
 # Compiler Configuration
@@ -53,6 +53,38 @@ else()
     message(FATAL_ERROR "Eigen3 not found. Install with: sudo apt install libeigen3-dev")
 endif()
 
+# zlib, for the `zip` module. MinGW ships it where the compiler looks but
+# find_package does not.
+if(MINGW)
+    set(zlib_library z)
+else()
+    find_package(ZLIB REQUIRED)
+    set(zlib_library ZLIB::ZLIB)
+endif()
+
+# SQLite, downloaded at configure time. To upgrade, copy the URL and SHA3-256 of
+# the amalgamation zip from https://sqlite.org/download.html
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(sqlite
+    URL https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
+    URL_HASH SHA3_256=d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
+)
+FetchContent_MakeAvailable(sqlite)
+
+# SQLite is its own library so that it is only loaded by `include sqlite`.
+add_library(rhodesia_sqlite SHARED ${sqlite_SOURCE_DIR}/sqlite3.c)
+target_compile_definitions(rhodesia_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0)
+target_link_libraries(rhodesia_sqlite PRIVATE ${CMAKE_DL_LIBS})
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(rhodesia_sqlite PRIVATE -w)
+endif()
+if(WIN32)
+    set_target_properties(rhodesia_sqlite PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+endif()
+
 # ============================================================================
 # Main Executable
 # ============================================================================
@@ -63,13 +95,18 @@ add_executable(rhodesia
 # Include directories
 target_include_directories(rhodesia PRIVATE
     ${PROJECT_SOURCE_DIR}/include
+    ${sqlite_SOURCE_DIR}
 )
+# Built along with the executable, but not linked into it
+add_dependencies(rhodesia rhodesia_sqlite)
 
 # Link libraries
 find_package(Threads REQUIRED)
 target_link_libraries(rhodesia PRIVATE
     Eigen3::Eigen
     Threads::Threads
+    ${zlib_library}
+    ${CMAKE_DL_LIBS}
 )
 
 option(RHODESIA_SIMD "Vectorized matrix operations" ON)
@@ -125,11 +162,35 @@ foreach(case ${TEST_CASES})
     endforeach()
 endforeach()
 
+# The file examples must keep running; each one works in a folder it removes
+file(GLOB EXAMPLE_CASES ${PROJECT_SOURCE_DIR}/examples/15_filesystem/*.rho)
+set(EXAMPLE_DIR ${CMAKE_BINARY_DIR}/example_runs)
+file(MAKE_DIRECTORY ${EXAMPLE_DIR})
+foreach(example ${EXAMPLE_CASES})
+    get_filename_component(example_name ${example} NAME)
+    add_test(NAME examples/${example_name}.vm
+        COMMAND rhodesia ${example} WORKING_DIRECTORY ${EXAMPLE_DIR})
+    add_test(NAME examples/${example_name}.evaluator
+        COMMAND rhodesia --eval ${example} WORKING_DIRECTORY ${EXAMPLE_DIR})
+    set_tests_properties(examples/${example_name}.vm examples/${example_name}.evaluator
+        PROPERTIES RESOURCE_LOCK port TIMEOUT 60)
+endforeach()
+
+if(WIN32)
+    foreach(backend vm evaluator)
+        add_test(NAME windows/junction.${backend}
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:rhodesia> -DBACKEND=${backend}
+                    -DWORK=${CMAKE_BINARY_DIR} -P ${PROJECT_SOURCE_DIR}/tests/windows/junction.cmake)
+    endforeach()
+endif()
+
 # ============================================================================
 # Installation
 # ============================================================================
-install(TARGETS rhodesia
+# The SQLite library must sit next to the executable
+install(TARGETS rhodesia rhodesia_sqlite
     RUNTIME DESTINATION bin
+    LIBRARY DESTINATION bin
 )
 
 # ============================================================================

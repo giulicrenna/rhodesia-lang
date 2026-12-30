@@ -68,6 +68,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed." }
     New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
     Copy-Item -Path (Join-Path $portableDir "rhodesia.exe") -Destination $BuildDir -Force
+    Copy-Item -Path (Join-Path $portableDir "rhodesia_sqlite.dll") -Destination $BuildDir -Force
 
     Write-Step "Staging support files from local checkout"
     New-Item -ItemType Directory -Force -Path $SrcDir | Out-Null

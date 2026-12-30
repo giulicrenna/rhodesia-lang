@@ -1,0 +1,3 @@
+println("before")
+fs.copy("../../temp/does-not-exist", "../../temp/nowhere")
+println("not reached")

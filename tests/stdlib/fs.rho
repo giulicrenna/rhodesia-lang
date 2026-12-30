@@ -1,0 +1,94 @@
+str: root = "../../temp/fs_test"
+fs.rmdir(root, recursive: true)
+
+// directories
+println(fs.mkdir(fs.join(root, "data/sub")), fs.mkdir(fs.join(root, "data/sub")))
+io.write_file(fs.join(root, "data/a.csv"), "x,y\n")
+io.write_file(fs.join(root, "data/sub/b.csv"), "1,2\n")
+io.write_file(fs.join(root, "data/.hidden.csv"), "")
+println(fs.listdir(fs.join(root, "data")))
+println(fs.walk(fs.join(root, "data")))
+println(fs.glob(fs.join(root, "data/*.csv")))
+println(fs.glob(fs.join(root, "data/**/*.csv")))
+println(fs.glob(fs.join(root, "d?ta/sub/*")))
+
+fs.copy(fs.join(root, "data"), fs.join(root, "copy"))
+println(fs.walk(fs.join(root, "copy")))
+try { fs.copy(fs.join(root, "data"), fs.join(root, "copy")) } catch e { println("copy: exists") }
+try { fs.copy(root, fs.join(root, "inside")) } catch e { println("copy: into itself") }
+fs.copy(fs.join(root, "data/a.csv"), fs.join(root, "copy/a.csv"), overwrite: true)
+
+fs.rename(fs.join(root, "copy/a.csv"), fs.join(root, "copy/z.csv"))
+println(fs.exists(fs.join(root, "copy/a.csv")), fs.exists(fs.join(root, "copy/z.csv")))
+try { fs.rename(fs.join(root, "copy/z.csv"), fs.join(root, "data/a.csv")) } catch e { println("rename: exists") }
+fs.rename(fs.join(root, "copy/z.csv"), fs.join(root, "data/a.csv"), overwrite: true)
+println(fs.exists(fs.join(root, "copy/z.csv")))
+
+try { fs.rmdir(fs.join(root, "copy")) } catch e { println("rmdir: not empty") }
+println(fs.rmdir(fs.join(root, "copy"), recursive: true), fs.rmdir(fs.join(root, "copy")))
+
+// removing a tree never goes through a link; needs privileges on Windows
+fs.mkdir(fs.join(root, "victim"))
+fs.mkdir(fs.join(root, "tree"))
+io.write_file(fs.join(root, "victim/precious.txt"), "keep")
+try {
+    fs.symlink("../victim", fs.join(root, "tree/link"))
+    if not fs.is_symlink(fs.join(root, "tree/link")) { println("link not detected") }
+    if array.size(fs.walk(fs.join(root, "tree"))) != 0 { println("walk followed the link") }
+} catch e {}
+fs.rmdir(fs.join(root, "tree"), recursive: true)
+println(fs.exists(fs.join(root, "tree")), io.read_file(fs.join(root, "victim/precious.txt")))
+
+// paths
+println(fs.join("a", "b", "c.txt"))
+println(fs.basename("a/b/c.tar.gz"), fs.basename("a/b/"))
+println(fs.dirname("a/b/c.txt"), fs.dirname("a/b/"))
+println(fs.ext("a/b.csv"), fs.ext(".bashrc") == "")
+println(string.endswith(fs.abs("x/../y"), "/y"))
+str: path = fs.join(root, "data/a.csv")
+println(fs.basename(path), fs.ext(path: path))
+
+// metadata
+record: info = fs.stat(path)
+println(info.type, info.size, info.is_symlink, info.modified > 1700000000)
+println(fs.stat(root).type, fs.is_file(path), fs.is_dir(path), fs.is_dir(root))
+fs.chmod(path, "444")
+str: mode = fs.stat(path).permissions
+// read only; some file systems report it as 555
+println(not string.contains(mode, "6") and not string.contains(mode, "7"))
+fs.chmod(path, "666")
+try { fs.stat(fs.join(root, "nope")) } catch e { println("stat: missing") }
+try { fs.chmod(path, "rw") } catch e { println("chmod: bad mode") }
+
+// binary files
+str: blob = fs.join(root, "blob.bin")
+println(io.write_bytes(blob, [0, 10, 13, 26, 255]))
+arr: data = io.read_bytes(blob)
+println(data, io.file_size(blob))
+io.write_bytes(blob, data)
+println(io.read_bytes(blob))
+try { io.write_bytes(blob, [256]) } catch e { println("bytes: out of range") }
+
+// non-ASCII names mean the same to fs and io
+str: named = fs.join(root, "año.txt")
+io.write_file(named, "ok")
+println(fs.glob(fs.join(root, "a?o.txt")))
+println(fs.is_file(named), io.read_file(named), io.exists(named))
+
+// atomic writes
+str: config = fs.join(root, "config.json")
+fs.write_atomic(config, "first")
+println(fs.write_atomic(config, "second"), io.read_file(config))
+println(array.size(fs.glob(fs.join(root, "config.json*"))))
+
+// locks
+str: lockfile = fs.join(root, "app.lock")
+int: held = fs.lock(lockfile)
+try { fs.lock(lockfile, timeout: 0) } catch e { println("lock: busy") }
+println(fs.unlock(held), fs.unlock(held))
+using fs.lock(lockfile, 0) as again { println("lock: taken") }
+println(fs.unlock(fs.lock(lockfile, timeout: 0)))
+
+println(math.pow(2, exp: 3))
+fs.rmdir(root, recursive: true)
+println(fs.exists(root))

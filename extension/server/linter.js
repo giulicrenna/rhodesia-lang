@@ -241,7 +241,8 @@ class RhodesiaLinter {
             const m = lines[i].match(includeRe);
             if (!m) continue;
             const path = m[1];
-            if (!VALID_INCLUDES.has(path)) {
+            // sqlite is built in: it has no file under libs/
+            if (!VALID_INCLUDES.has(path) && path !== 'sqlite') {
                 const col = lines[i].indexOf(path);
                 const start = new vscode.Position(i, col);
                 const end = new vscode.Position(i, col + path.length);

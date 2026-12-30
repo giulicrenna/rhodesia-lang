@@ -1,0 +1,15 @@
+missing input :  1
+repeated name :  1
+arr[4](empty.txt, hollow, one, two)
+1   arr[1](hollow/)
+1   arr[1](empty.txt)
+0   arr[0]()
+0
+1
+file in the way :  1
+in the way
+no archive :  1
+empty archive :  1
+empty directory name :  1
+gzip nothing :  1
+false

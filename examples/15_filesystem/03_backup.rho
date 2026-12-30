@@ -1,0 +1,37 @@
+// Back up a project into a .zip and restore it, then compress a single file.
+str: root = "rhodesia_demo_backup"
+if fs.exists(root) {
+    println(root, " already exists, remove it first")
+    os.exit(1)
+}
+
+str: project = fs.join(root, "project")
+fs.mkdir(fs.join(project, "data"))
+io.write_file(fs.join(project, "main.rho"), "println(\"hello\")\n")
+str: measurements = string.repeat("2026-01-01,21.5\n", 1000)
+io.write_file(fs.join(project, "data/measurements.csv"), measurements)
+
+str: backup = fs.join(root, "backup.zip")
+println("entries:", zip.create(backup, project))
+println(zip.list(backup))
+println("smaller than the data:", io.file_size(backup) < string.length(measurements))
+
+str: restored = fs.join(root, "restored")
+zip.extract(backup, restored)
+println("restored intact:",
+        io.read_file(fs.join(restored, "project/data/measurements.csv")) == measurements)
+
+// extracting again would replace files, so it has to be asked for
+try {
+    zip.extract(backup, restored)
+} catch e {
+    println("refused to overwrite")
+}
+zip.extract(backup, restored, overwrite: true)
+
+str: packed = fs.join(root, "measurements.csv.gz")
+zip.gzip(fs.join(project, "data/measurements.csv"), packed)
+zip.gunzip(packed, fs.join(root, "measurements.csv"))
+println("gzip round trip:", io.read_file(fs.join(root, "measurements.csv")) == measurements)
+
+fs.rmdir(root, recursive: true)

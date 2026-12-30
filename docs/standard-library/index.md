@@ -28,6 +28,9 @@ exposing a focused set of functions. Modules are accessed with the
 | [`thread`](thread.md) | Run functions concurrently |
 | [`os`](os.md) | Command line arguments, environment variables, exit code |
 | [`regex`](regex.md) | Regular expressions |
+| [`sqlite`](sqlite.md) | SQLite databases (needs `include sqlite`) |
+| [`fs`](fs.md) | Directories, paths, metadata, atomic writes, locks |
+| [`zip`](zip.md) | `.zip` archives and `.gz` files |
 | [`plot`](plot.md) | Matplotlib-like 2D plotting (SVG output) |
 
 A second-tier user-space library — [`libs/math`](libs-math.md) — bundles

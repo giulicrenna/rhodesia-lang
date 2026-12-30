@@ -52,6 +52,21 @@
 #include <regex>
 // Socket portability shim (POSIX or Winsock2, depending on platform)
 #include "SocketCompat.hpp"
+// Types and constants only: the library is loaded at run time by `include sqlite`
+#include "sqlite3.h"
+#include <unordered_set>
+#include <set>
+#include <thread>
+#include <zlib.h>
+#ifndef _WIN32
+    #include <dlfcn.h>
+    #include <fcntl.h>
+    #include <sys/file.h>
+    #include <unistd.h>
+#endif
+#ifdef __APPLE__
+    #include <mach-o/dyld.h>
+#endif
 
 namespace Rhodesia {
 
@@ -62,6 +77,35 @@ namespace Rhodesia {
 inline int64_t nextResourceHandle() {
     static int64_t next = 1;
     return next++;
+}
+
+/**
+ * Rhodesia strings are UTF-8, but narrow Windows APIs read the ANSI code page.
+ * Text that is not valid UTF-8, such as command line arguments, is taken as
+ * ANSI.
+ */
+inline std::filesystem::path toPath(const std::string& text) {
+#ifdef _WIN32
+    if (text.empty()) return {};
+    const int size = static_cast<int>(text.size());
+    UINT codePage = CP_UTF8;
+    int length = MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, text.data(), size, nullptr, 0);
+    if (length == 0) {
+        codePage = CP_ACP;
+        length = MultiByteToWideChar(codePage, 0, text.data(), size, nullptr, 0);
+    }
+    std::wstring wide(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(codePage, 0, text.data(), size, wide.data(), length);
+    return wide;
+#else
+    return text;
+#endif
+}
+
+/** A path as Rhodesia text, with `/` separators on every platform. */
+inline std::string pathText(const std::filesystem::path& path) {
+    const std::u8string text = path.generic_u8string();
+    return std::string(text.begin(), text.end());
 }
 
 /**
@@ -91,7 +135,7 @@ public:
         auto& fh = handles_[handle];
         fh.filename = filename;
         fh.mode = mode;
-        fh.stream.open(filename, mode);
+        fh.stream.open(toPath(filename), mode);
         fh.is_open = fh.stream.is_open();
         return handle;
     }
@@ -132,6 +176,9 @@ using BuiltinFunc = std::function<RhoValue(const std::vector<RhoValue>&, SourceL
  */
 using ArgEvaluator = std::function<RhoValue(ExprNode&)>;
 
+#include "SqliteModule.hpp"
+#include "FsModule.hpp"
+#include "ZipModule.hpp"
 #include "NetworkModule.hpp"
 #include "ElementwiseModule.hpp"
 #include "RandomModule.hpp"
@@ -3075,7 +3122,7 @@ private:
                 throw ArgumentError("io.exists", "filename must be string", loc);
             }
 
-            std::ifstream file(*filename);
+            std::ifstream file(toPath(*filename));
             return file.good() ? int64_t(1) : int64_t(0);
         };
 
@@ -3090,7 +3137,11 @@ private:
                 throw ArgumentError("io.remove", "filename must be string", loc);
             }
 
+            #ifdef _WIN32
+            int result = _wremove(toPath(*filename).c_str());
+#else
             int result = std::remove(filename->c_str());
+#endif
             return result == 0 ? int64_t(1) : int64_t(0);
         };
 
@@ -3104,7 +3155,7 @@ private:
             if (!filename) {
                 throw ArgumentError("io.lines", "path must be string", loc);
             }
-            std::ifstream file(*filename);
+            std::ifstream file(toPath(*filename));
             if (!file.is_open()) {
                 throw RuntimeError("io.lines: cannot open file '" + *filename + "'", loc);
             }
@@ -3126,7 +3177,7 @@ private:
             if (!filename) {
                 throw ArgumentError("io.read_csv", "path must be string", loc);
             }
-            std::ifstream file(*filename);
+            std::ifstream file(toPath(*filename));
             if (!file.is_open()) {
                 throw RuntimeError("io.read_csv: cannot open file '" + *filename + "'", loc);
             }
@@ -3196,7 +3247,7 @@ private:
             if (!path || !content) {
                 throw ArgumentError("io.write_file", "expected (path: str, content: str)", loc);
             }
-            std::ofstream f(*path, std::ios::binary | std::ios::trunc);
+            std::ofstream f(toPath(*path), std::ios::binary | std::ios::trunc);
             if (!f.is_open()) {
                 throw RuntimeError("io.write_file: cannot open '" + *path + "'", loc);
             }
@@ -3217,7 +3268,7 @@ private:
             if (!path) {
                 throw ArgumentError("io.read_file", "path must be string", loc);
             }
-            std::ifstream f(*path, std::ios::binary);
+            std::ifstream f(toPath(*path), std::ios::binary);
             if (!f.is_open()) {
                 throw RuntimeError("io.read_file: cannot open '" + *path + "'", loc);
             }
@@ -3236,7 +3287,7 @@ private:
             if (!path || !content) {
                 throw ArgumentError("io.append_file", "expected (path: str, content: str)", loc);
             }
-            std::ofstream f(*path, std::ios::binary | std::ios::app);
+            std::ofstream f(toPath(*path), std::ios::binary | std::ios::app);
             if (!f.is_open()) {
                 throw RuntimeError("io.append_file: cannot open '" + *path + "'", loc);
             }
@@ -3257,7 +3308,7 @@ private:
                 throw ArgumentError("io.file_size", "path must be string", loc);
             }
             try {
-                return static_cast<int64_t>(std::filesystem::file_size(*path));
+                return static_cast<int64_t>(std::filesystem::file_size(toPath(*path)));
             }
             catch (const std::filesystem::filesystem_error& e) {
                 throw RuntimeError(std::string("io.file_size: ") + e.what(), loc);
@@ -3273,7 +3324,7 @@ private:
             if (!path) {
                 throw ArgumentError("io.readlines", "path must be string", loc);
             }
-            std::ifstream f(*path, std::ios::binary);
+            std::ifstream f(toPath(*path), std::ios::binary);
             if (!f.is_open()) {
                 throw RuntimeError("io.readlines: cannot open '" + *path + "'", loc);
             }
@@ -3511,6 +3562,23 @@ private:
         registerArrayAlgorithms(modules_);
         registerOsModule(modules_);
         registerRegexModule(modules_);
+        registerSqliteModule(modules_);
+        registerFsModule(modules_);
+        registerZipModule(modules_);
+        for (const char* name : {"exists", "is_file", "is_dir", "is_symlink", "stat", "mkdir",
+                                 "listdir", "walk", "basename", "dirname", "ext", "abs"}) {
+            registerModuleParamNames("fs", name, {"path"});
+        }
+        registerModuleParamNames("fs", "chmod",        {"path", "mode"});
+        registerModuleParamNames("fs", "symlink",      {"target", "link"});
+        registerModuleParamNames("fs", "glob",         {"pattern"});
+        registerModuleParamNames("fs", "rmdir",        {"path", "recursive"});
+        registerModuleParamNames("fs", "rename",       {"source", "destination", "overwrite"});
+        registerModuleParamNames("fs", "copy",         {"source", "destination", "overwrite"});
+        registerModuleParamNames("fs", "write_atomic", {"path", "data"});
+        registerModuleParamNames("fs", "lock",         {"path", "timeout"});
+        registerModuleParamNames("zip", "create",      {"archive", "inputs"});
+        registerModuleParamNames("zip", "extract",     {"archive", "directory", "overwrite"});
         for (const char* name : {"pow", "sign", "clamp"}) {
             functions_[name] = modules_["math"][name];
         }

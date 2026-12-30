@@ -1,0 +1,30 @@
+// Two related tables, a join with totals and a missing value.
+include sqlite
+
+using sqlite.open(":memory:") as db {
+    // SQLite only enforces foreign keys when asked to
+    sqlite.exec(db, "PRAGMA foreign_keys = ON")
+    sqlite.exec(db, "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)")
+    sqlite.exec(db, "CREATE TABLE books (title TEXT, year INTEGER, author_id INTEGER REFERENCES authors(id))")
+
+    int: borges = sqlite.insert(db, "authors", {name: "Borges"})
+    int: ocampo = sqlite.insert(db, "authors", {name: "Ocampo"})
+    sqlite.insert(db, "authors", {name: "Walsh"})
+
+    str: insert = "INSERT INTO books VALUES (?, ?, ?)"
+    sqlite.exec(db, insert, ("Ficciones", 1944, borges))
+    sqlite.exec(db, insert, ("El Aleph", 1949, borges))
+    sqlite.exec(db, insert, ("La furia", 1959, ocampo))
+
+    // LEFT JOIN keeps authors with no books: their `latest` is null
+    str: totals = "SELECT name, count(title) AS books, max(year) AS latest FROM authors LEFT JOIN books ON books.author_id = authors.id GROUP BY authors.id ORDER BY name"
+    for row in sqlite.query(db, totals) {
+        println(row["name"], "books:", row["books"], "latest:", row["latest"])
+    }
+
+    try {
+        sqlite.exec(db, insert, ("Orphan", 2000, 99))
+    } catch e {
+        println(e)
+    }
+}

@@ -1,0 +1,32 @@
+// Organizing files: create, search, copy, move and inspect.
+str: root = "rhodesia_demo_directories"
+if fs.exists(root) {
+    println(root, " already exists, remove it first")
+    os.exit(1)
+}
+
+fs.mkdir(fs.join(root, "inbox/2025"))
+fs.mkdir(fs.join(root, "inbox/2026"))
+io.write_file(fs.join(root, "inbox/2025/sales.csv"), "region,total\nnorth,10\n")
+io.write_file(fs.join(root, "inbox/2026/sales.csv"), "region,total\nnorth,25\n")
+io.write_file(fs.join(root, "inbox/2026/notes.txt"), "pending review")
+
+println("top level:", fs.listdir(fs.join(root, "inbox")))
+println("all files:", array.size(fs.walk(root)))
+
+// collect every CSV into one folder, named after the year it came from
+str: reports = fs.join(root, "reports")
+fs.mkdir(reports)
+for path in fs.glob(fs.join(root, "inbox/**/*.csv")) {
+    str: year = fs.basename(fs.dirname(path))
+    fs.copy(path, fs.join(reports, string.concat(year, fs.ext(path))))
+}
+println("reports:", fs.listdir(reports))
+
+fs.rename(fs.join(root, "inbox/2026/notes.txt"), fs.join(reports, "notes.txt"))
+
+record: info = fs.stat(fs.join(reports, "2026.csv"))
+println(info.type, "of", info.size, "bytes")
+
+fs.rmdir(root, recursive: true)
+println("cleaned up:", not fs.exists(root))

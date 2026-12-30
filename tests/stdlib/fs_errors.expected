@@ -1,0 +1,24 @@
+mkdir over a file :  1
+listdir of a file :  1
+walk of nothing :  1
+rmdir of a file :  1
+rename nothing :  1
+copy nothing :  1
+copy onto itself :  1
+copy into itself :  1
+copy to nowhere :  1
+atomic to nowhere :  1
+atomic over a directory :  1
+chmod nothing :  1
+negative timeout :  1
+lock a directory :  1
+flag of the wrong type :  1
+empty path :  1
+missing argument :  1
+unknown keyword :  1
+arr[2](dir, file.txt)   data
+arr[0]()
+true   data
+true   arr[2](FILE.txt, dir)
+arr[2](own, shared)   new
+dir   0

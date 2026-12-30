@@ -1,0 +1,19 @@
+// Path functions only work on text; nothing has to exist.
+println(fs.join("a"))
+println(fs.join("a", "b/", "c"))
+println(fs.join("a", "/abs"))
+println(fs.join("a", ""))
+println("[", fs.basename("file"), "][", fs.basename("a/b//"), "][", fs.basename("/"), "]")
+println("[", fs.dirname("file"), "][", fs.dirname("/a"), "][", fs.dirname("a/b//"), "]")
+println("[", fs.ext("a.tar.gz"), "][", fs.ext("noext"), "][", fs.ext("dir.d/file"), "]")
+println(fs.basename("carpeta/año.csv"), " ", fs.ext("año.csv"))
+println(fs.abs(".") == fs.abs("x/.."))
+for call in [1, 2, 3] {
+    try {
+        if call == 1 { fs.join() }
+        if call == 2 { fs.basename(3) }
+        if call == 3 { fs.abs("") }
+    } catch e {
+        println(call, " ", string.contains(e, "fs"))
+    }
+}
