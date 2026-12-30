@@ -1,4 +1,4 @@
-int: limit = 150000
+int: limit = 5000000
 vec: isPrime = math.zeros(limit + 1)
 
 int: i = 2

@@ -1,4 +1,4 @@
-limit = 150000
+limit = 5000000
 isPrime = [0.0] * (limit + 1)
 
 i = 2

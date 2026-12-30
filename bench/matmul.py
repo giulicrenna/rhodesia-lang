@@ -14,4 +14,4 @@ def matmul(n):
             s = s + C[i][j]
     return s
 
-print(matmul(90))
+print(matmul(350))

@@ -1,6 +1,6 @@
-int: width = 250
-int: height = 250
-int: maxIter = 200
+int: width = 600
+int: height = 600
+int: maxIter = 300
 int: escaped = 0
 
 int: y = 0

@@ -1,0 +1,11 @@
+int: n = 10000000
+float64: total = 0.0
+
+int: i = 0
+while i < n {
+    float64: x = i % 1000
+    float64: y = i % 777
+    total = total + math.sqrt(x * x + y * y)
+    i = i + 1
+}
+println(total)

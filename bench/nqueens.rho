@@ -1,0 +1,33 @@
+int: size = 12
+vec: cols = math.zeros(size)
+vec: diag = math.zeros(2 * size)
+vec: anti = math.zeros(2 * size)
+
+fun solve(int: row) -> int {
+    if row == size {
+        return 1
+    }
+    int: total = 0
+    int: c = 0
+    while c < size {
+        int: d = row + c
+        int: a = row - c + size
+        if cols[c] == 0.0 {
+            if diag[d] == 0.0 {
+                if anti[a] == 0.0 {
+                    cols[c] = 1.0
+                    diag[d] = 1.0
+                    anti[a] = 1.0
+                    total = total + solve(row + 1)
+                    cols[c] = 0.0
+                    diag[d] = 0.0
+                    anti[a] = 0.0
+                }
+            }
+        }
+        c = c + 1
+    }
+    return total
+}
+
+println(solve(0))

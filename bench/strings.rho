@@ -1,0 +1,15 @@
+int: n = 1000000
+str: text = ""
+int: hits = 0
+
+int: i = 0
+while i < n {
+    str: word = string.concat("item", string.from(i))
+    if string.contains(word, "7") {
+        hits = hits + 1
+        text = string.concat(text, "x")
+    }
+    i = i + 1
+}
+println(hits)
+println(string.length(text))

@@ -43,4 +43,4 @@ fun matmul(int: n) -> float64 {
     return s
 }
 
-println(matmul(90))
+println(matmul(350))

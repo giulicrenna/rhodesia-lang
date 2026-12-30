@@ -1,6 +1,6 @@
-width = 250
-height = 250
-maxIter = 200
+width = 600
+height = 600
+maxIter = 300
 escaped = 0
 
 y = 0

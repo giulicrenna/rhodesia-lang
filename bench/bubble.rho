@@ -1,4 +1,4 @@
-int: n = 3000
+int: n = 5000
 vec: a = math.zeros(n)
 
 int: i = 0

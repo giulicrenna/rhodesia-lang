@@ -1,4 +1,4 @@
-int: n = 2000000
+int: n = 10000000
 float64: s = 0.0
 int: i = 0
 while i < n {
